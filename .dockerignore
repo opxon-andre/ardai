@@ -8,6 +8,8 @@
 !AGENT_PROTOCOL.md
 !lib/
 !lib/**
+!assets/
+!assets/**
 !hooks/
 !hooks/**
 !docker/

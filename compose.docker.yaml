@@ -1,0 +1,23 @@
+# Optional: gives ardai access to the HOST Docker daemon so phase tests (Playwright + container stacks) can run.
+#
+# WARNING: access to the Docker socket is root-equivalent on the host. Agents run with permission checks
+# disabled, so every agent can then change the host. Enable it only for trusted work. Without this file the
+# container runs as an unprivileged user without Docker access and phase tests are not planned.
+#
+# Enable by adding to .env:      COMPOSE_FILE=compose.yaml:compose.docker.yaml
+#                                DOCKER_GID=<output of: stat -c '%g' /var/run/docker.sock>
+#                                (0 is the group root: only correct if the socket belongs to root:root)
+# Disable by removing both lines and recreating the container.
+services:
+  ardai:
+    group_add:
+      - "${DOCKER_GID:?Set DOCKER_GID (stat -c '%g' /var/run/docker.sock) when using compose.docker.yaml}"
+    environment:
+      ARDAI_PHASE_TESTS: "on"
+    volumes:
+      # Same absolute path: Docker commands address paths on the HOST daemon (see the workspace mount in compose.yaml).
+      - type: bind
+        source: ${DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false

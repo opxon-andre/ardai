@@ -1,0 +1,79 @@
+# Template: copy to compose.yaml (which is not tracked) and adjust, e.g. the image name (ARDAI_IMAGE or the default below).
+services:
+  ardai:
+    # Built on the build machine (`docker compose build`, `docker compose push`), pulled on the server
+    # (`docker compose pull && docker compose up -d`). Only the tag "latest" is used. ARDAI_IMAGE overrides the name.
+    image: ${ARDAI_IMAGE:-your.registry.local/ardai:latest}
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-bookworm}
+        CODEX_VERSION: ${CODEX_VERSION:-latest}
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+    init: true
+    # Background priority: under CPU contention ardai gets a smaller share than other containers and host
+    # processes (relative weight, Docker default 1024). cpus is an optional hard limit; 0 = none.
+    cpu_shares: ${ARDAI_CPU_SHARES:-256}
+    cpus: ${ARDAI_CPUS:-0}
+    restart: unless-stopped
+    network_mode: host
+    user: "${ARDAI_UID:-1000}:${ARDAI_GID:-1000}"
+    # Everything lives below ARDAI_ROOT: workspace/ (writable by agents), secrets/ (read-only) and secrets/home.
+    working_dir: ${ARDAI_PROJECT_DIR:-${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/workspace/project}
+    environment:
+      # Phase tests need Docker; without compose.docker.yaml the container has no Docker access (see CONTAINER.md).
+      ARDAI_PHASE_TESTS: ${ARDAI_PHASE_TESTS:-off}
+      # Agent processes run at lower priority than ardai itself so the UI stays responsive (0 = unchanged).
+      ARDAI_AGENT_NICE: ${ARDAI_AGENT_NICE:-10}
+      ARDAI_UI_HOST: ${ARDAI_UI_HOST:-127.0.0.1}
+      ARDAI_UI_PORT: ${ARDAI_UI_PORT:-4711}
+      ARDAI_UI_ALLOWED_HOSTS: ${ARDAI_UI_ALLOWED_HOSTS:-}
+      # Bare file names in the *_FILE variables are looked up here (the host folder $ARDAI_ROOT/secrets is mounted read-only).
+      ARDAI_SECRETS_PATH: /run/secrets
+      ARDAI_UI_TOKEN_FILE: ${ARDAI_UI_TOKEN_FILE:-ui_token}
+      # Optional overrides of the project's ardai.config.json for the container (host paths, code graph); see CONTAINER.md.
+      ORCHESTRATOR_CONFIG: ${ORCHESTRATOR_CONFIG:-}
+      # Sign-in, path prefix and MCP (all optional; see CONTAINER.md). Values are paths for *_FILE variables.
+      ARDAI_BASE_PATH: ${ARDAI_BASE_PATH:-}
+      ARDAI_PUBLIC_URL: ${ARDAI_PUBLIC_URL:-}
+      ARDAI_ADMIN_USER: ${ARDAI_ADMIN_USER:-admin}
+      ARDAI_ADMIN_PASSWORD_FILE: ${ARDAI_ADMIN_PASSWORD_FILE:-}
+      ARDAI_SESSION_HOURS: ${ARDAI_SESSION_HOURS:-}
+      ARDAI_OIDC_ISSUER: ${ARDAI_OIDC_ISSUER:-}
+      ARDAI_OIDC_CLIENT_ID: ${ARDAI_OIDC_CLIENT_ID:-}
+      ARDAI_OIDC_CLIENT_SECRET_FILE: ${ARDAI_OIDC_CLIENT_SECRET_FILE:-}
+      ARDAI_OIDC_GROUP: ${ARDAI_OIDC_GROUP:-}
+      ARDAI_OIDC_GROUPS_CLAIM: ${ARDAI_OIDC_GROUPS_CLAIM:-}
+      ARDAI_API_TOKEN_FILE: ${ARDAI_API_TOKEN_FILE:-}
+      # Name of THIS instance in the shared instance list (Instances page); default: the container host name.
+      ARDAI_INSTANCE_ID: ${ARDAI_INSTANCE_ID:-}
+      ARDAI_INSTANCES_BRANCH: ${ARDAI_INSTANCES_BRANCH:-}
+      CODEX_API_KEY_FILE: ${CODEX_API_KEY_FILE:-}
+      ANTHROPIC_API_KEY_FILE: ${ANTHROPIC_API_KEY_FILE:-}
+      CLAUDE_CODE_OAUTH_TOKEN_FILE: ${CLAUDE_CODE_OAUTH_TOKEN_FILE:-}
+      ARDAI_JIRA_EMAIL_FILE: ${ARDAI_JIRA_EMAIL_FILE:-}
+      ARDAI_JIRA_TOKEN_FILE: ${ARDAI_JIRA_TOKEN_FILE:-}
+      ARDAI_GIT_TOKEN_FILE: ${ARDAI_GIT_TOKEN_FILE:-}
+      ARDAI_GIT_USERNAME: ${ARDAI_GIT_USERNAME:-git}
+      GIT_AUTHOR_NAME: ${GIT_AUTHOR_NAME:-}
+      GIT_AUTHOR_EMAIL: ${GIT_AUTHOR_EMAIL:-}
+      GIT_COMMITTER_NAME: ${GIT_COMMITTER_NAME:-}
+      GIT_COMMITTER_EMAIL: ${GIT_COMMITTER_EMAIL:-}
+    volumes:
+      # Same absolute path: Docker commands address paths on the HOST daemon.
+      - type: bind
+        source: ${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/workspace
+        target: ${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/workspace
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/secrets/home
+        target: /home/node
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/secrets
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false

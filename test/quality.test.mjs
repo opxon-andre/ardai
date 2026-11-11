@@ -60,6 +60,6 @@ test('safeUrl erlaubt einfache Berichtsnamen, aber keine Pfade oder Skripte', ()
 test('Berichtslinks sind relativ mit Token und funktionieren unabhängig von der Host-Bindung', () => {
   const q = normalizeQualitySummary({ ...raw(), report_url: 'semgrep-report.html' });
   const html = buildReportHtml({ agents: {} }, { quality: q, fragmentOnly: true, ui: { token: 'tok en', t: (k) => k } });
-  assert.match(html, /href="\/reports\/semgrep-report\.html\?t=tok%20en"/);
+  assert.match(html, /href="reports\/semgrep-report\.html\?t=tok%20en"/);
   assert.doesNotMatch(buildReportHtml({ agents: {} }, { quality: q, fragmentOnly: true }), /semgrep-report\.html/);
 });

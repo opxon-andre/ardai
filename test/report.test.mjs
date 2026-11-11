@@ -174,3 +174,12 @@ test('graph card sits beside agents and reports separate indexes and unavailable
   assert.doesNotMatch(card, /<script>/);
   assert.doesNotMatch(buildReportHtml({}, { graphStats: { enabled: false, graphs: [] } }), /class="agent-card graph-card"/);
 });
+
+
+test('each agent switch precedes its name and reflects its persisted state', () => {
+  const state = { agents: { codex: { enabled: false, runningTask: 'A' }, codex2: { enabled: true } }, tasks: [{ id: 'A', status: 'running' }] };
+  const html = buildReportHtml(state, { fragmentOnly: true, agents: { codex: { kind: 'codex', enabled: true }, codex2: { kind: 'codex', enabled: false } }, ui: { t: makeT('de'), token: 'test' } });
+  assert.match(html, /data-agent-enabled="codex"[^>]*(?<!checked)><span class="switch"[^>]*><\/span><strong>codex<\/strong>/);
+  assert.match(html, /data-agent-enabled="codex2"[^>]* checked><span class="switch"[^>]*><\/span><strong>codex2<\/strong>/);
+  assert.match(html, /deaktiviert nach dieser Aufgabe/);
+});

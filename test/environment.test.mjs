@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import os from 'node:os';
 import { localAddresses } from '../lib/network.mjs';
-import { loadEnvironment, uiEnvironment } from '../lib/environment.mjs';
+import { loadEnvironment, uiEnvironment, findEnvFile } from '../lib/environment.mjs';
 import { startServer } from '../lib/server.mjs';
 
 function fixture(t) {
@@ -104,4 +104,38 @@ test('Berichte werden nur mit Token, nur direkt aus dem Ordner und nur als bekan
     assert.equal((await get(`/reports/..%2Fbericht.html?t=${ui.token}`)).status, 404);
     assert.equal((await get(`/reports/fehlt.html?t=${ui.token}`)).status, 404);
   } finally { ui.server.close(); }
+});
+
+test('.ardai.env is found from a subfolder, wins over .env, and keeps the project .env out of the environment', (t) => {
+  const root = fixture(t);
+  fs.mkdirSync(path.join(root, '.git'));
+  const sub = path.join(root, 'packages', 'app');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(root, '.env'), 'ARDAI_UI_PORT=1111\nDATABASE_URL=postgres://compose-only\n');
+  fs.writeFileSync(path.join(root, '.ardai.env'), 'ARDAI_UI_HOST=0.0.0.0\nARDAI_INSTANCE_ID=notebook\n');
+  const env = {};
+  assert.equal(loadEnvironment({ cwd: sub, env }), path.join(root, '.ardai.env'));
+  assert.equal(env.ARDAI_UI_HOST, '0.0.0.0');
+  assert.equal(env.ARDAI_INSTANCE_ID, 'notebook');
+  assert.equal(env.ARDAI_UI_PORT, undefined, 'the project .env is not read when .ardai.env exists');
+  assert.equal(env.DATABASE_URL, undefined);
+  // Explicit process values still win, and removing the file clears what it set.
+  const explicit = { ARDAI_UI_HOST: '127.0.0.1' };
+  loadEnvironment({ cwd: root, env: explicit });
+  assert.equal(explicit.ARDAI_UI_HOST, '127.0.0.1');
+  fs.unlinkSync(path.join(root, '.ardai.env'));
+  assert.equal(loadEnvironment({ cwd: root, env }), path.join(root, '.env'), 'legacy .env applies without .ardai.env');
+  assert.equal(env.ARDAI_UI_HOST, undefined);
+  assert.equal(env.ARDAI_UI_PORT, '1111');
+});
+
+test('the search for .ardai.env stops at the project root and does not pick up foreign parents', (t) => {
+  const outer = fixture(t);
+  fs.writeFileSync(path.join(outer, '.ardai.env'), 'ARDAI_UI_HOST=0.0.0.0\n');
+  const project = path.join(outer, 'project');
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  const env = {};
+  assert.equal(loadEnvironment({ cwd: project, env }), null);
+  assert.equal(env.ARDAI_UI_HOST, undefined);
+  assert.equal(findEnvFile(path.join(outer, 'other')), path.join(outer, '.ardai.env'), 'without a project marker the search continues upwards');
 });

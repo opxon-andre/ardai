@@ -103,3 +103,14 @@ test('phase tests lock no code areas when phaseTestsLockDomains is false, docker
   const readyPhase = { id: 'P2', type: 'phase-test', status: 'ready', domain: ['Backend/Gateway/'], resources: ['docker'], dependsOn: [] };
   assert.equal(selectTask('codex', [runningImpl, readyPhase], agents, { phaseTestsLockDomains: false })?.id, 'P2');
 });
+
+import { phaseTestsEnabled } from '../lib/phasetests.mjs';
+
+test('phase tests: environment overrides the config, default is on, invalid values are rejected', () => {
+  assert.equal(phaseTestsEnabled({}, {}), true);
+  assert.equal(phaseTestsEnabled({ phaseTests: { enabled: false } }, {}), false);
+  assert.equal(phaseTestsEnabled({ phaseTests: { enabled: false } }, { ARDAI_PHASE_TESTS: 'on' }), true);
+  for (const off of ['off', 'OFF', '0', 'false', 'no']) assert.equal(phaseTestsEnabled({}, { ARDAI_PHASE_TESTS: off }), false, off);
+  assert.equal(phaseTestsEnabled({}, { ARDAI_PHASE_TESTS: '' }), true, 'empty (compose placeholder) means: use the config');
+  assert.throws(() => phaseTestsEnabled({}, { ARDAI_PHASE_TESTS: 'maybe' }), /on or off/);
+});

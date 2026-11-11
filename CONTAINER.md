@@ -7,17 +7,22 @@ lokalen Checkout installiert; eine Veröffentlichung auf npm ist nicht erforderl
 
 ## Container auf einem Linux-Docker-Host
 
-Das Image enthält Node 24, Git, SSH-Client, Python, Codex CLI, Claude Code sowie
-Docker CLI mit Compose und Buildx. Projektspezifische Werkzeuge können in einem
-abgeleiteten Image ergänzt werden. Ein eigener Docker-Daemon wird nicht gestartet.
+Das Image basiert auf `node:24-bookworm` und enthält Node 24, Git, SSH-Client, curl, Python, Compiler, Codex CLI, Claude Code sowie
+Docker CLI mit Compose und Buildx (ohne Docker-Socket unbenutzbar, siehe unten). Mit `NODE_IMAGE=node:24-bookworm-slim` ist es
+etwa 1 GB kleiner, enthält dann aber keine Compiler (Git, SSH, curl und Python werden nachinstalliert). Projektspezifische Werkzeuge
+können in einem abgeleiteten Image ergänzt werden. Ein eigener Docker-Daemon wird nicht gestartet.
 
-Die mitgelieferte `compose.yaml` verwendet:
+Die mitgelieferte Vorlage `compose.example.yaml` (kopiert als `compose.yaml`, die nicht versioniert wird) verwendet:
 
 - Host-Netzwerk: ardai bindet unverändert an **127.0.0.1:4711 auf dem Host**.
-- Ausschließlich Bind-Mounts für Arbeitsbereich, Benutzerverzeichnis, Secrets und
-  Docker-Socket; keine benannten Docker-Volumes.
-- Einen Benutzer ohne root-Rechte mit konfigurierbarer UID/GID und zusätzlicher
-  Gruppe für den Docker-Socket.
+- Ausschließlich Bind-Mounts für Arbeitsbereich, Benutzerverzeichnis und Secrets;
+  keine benannten Docker-Volumes.
+- Einen Benutzer ohne root-Rechte mit konfigurierbarer UID/GID. **Standardmäßig ohne
+  Docker-Socket und ohne Zusatzgruppen**: der Container hat keinen Weg zu root-Rechten auf dem Host.
+  Er sieht weiterhin, was eingebunden ist (Arbeitsbereich, Secrets), und wegen des Host-Netzwerks
+  die lokalen Dienste des Hosts auf `127.0.0.1`; ein Benutzer ohne root-Rechte ist keine Netzwerk-Isolation.
+  Docker-Zugriff (nur für Phasentests nötig) ist ein ausdrücklicher Schalter, siehe
+  [Docker-Zugriff und Phasentests](#docker-zugriff-und-phasentests-optional).
 - Einen Supervisor, damit „Änderungen neu laden“ den Container nicht beendet.
 
 Host-Netzwerk ist für Linux vorgesehen. Docker Desktop benötigt dafür separat
@@ -36,48 +41,129 @@ umask 077
 test -s secrets/ui_token || openssl rand -hex 24 > secrets/ui_token
 id -u
 id -g
-stat -c '%g' /var/run/docker.sock
 ```
 
-Die drei ermittelten Werte in `.env` als `ARDAI_UID`, `ARDAI_GID` und `DOCKER_GID`
-eintragen. Der Container-Benutzer benötigt Schreibrechte auf dem Arbeitsbereich und
+Die zwei ermittelten Werte in `.env` als `ARDAI_UID` und `ARDAI_GID` eintragen. Der Container-Benutzer benötigt Schreibrechte auf dem Arbeitsbereich und
 `secrets/home`, sowie Leserechte auf den verwendeten Secret-Dateien.
 
-Den Arbeitsbereich und das vorhandene Zielprojekt in `.env` eintragen, beispielsweise:
+Alle Pfade hängen an **einem Wurzelverzeichnis** `ARDAI_ROOT` in `.env`, beispielsweise:
 
 ```dotenv
-ARDAI_WORKSPACE=/srv/ardai
-ARDAI_PROJECT_DIR=/srv/ardai/project
+ARDAI_ROOT=${HOME}/ardai
 ARDAI_UI_HOST=127.0.0.1
 ARDAI_UI_PORT=4711
 ```
 
-`/srv/ardai/project` muss ein Git-Repository mit erstem Commit und Remote sein.
-Auch die Worktrees müssen unterhalb von `/srv/ardai` liegen, beispielsweise
-`../ardai-worktrees` relativ zur Projektwurzel. Der Arbeitsbereich wird unter
-**demselben absoluten Host- und Container-Pfad** gemountet. Das ist wichtig:
-Bind-Mount-Quellpfade von Docker-Befehlen werden vom Host-Daemon ausgewertet.
-Zusätzlich benötigte Host-Verzeichnisse entsprechend in Compose einbinden.
+`ARDAI_ROOT` muss ein absoluter Pfad sein. `~` funktioniert in Compose nicht durchgängig: bei der Quelle eines
+Mounts wird es aufgelöst, beim Zielpfad im Container nicht. `${HOME}` wird aus der Umgebung eingesetzt (Compose nicht
+mit `sudo` aufrufen, dort ist `HOME` ein anderer). Darunter liegt:
+
+```text
+$ARDAI_ROOT/
+├── compose.yaml, .env, …      Checkout von ardai (am einfachsten gleich hier)
+├── secrets/                   → /run/secrets (nur lesbar)
+│   └── home/                  → /home/node (schreibbar: Agenten-Anmeldungen, Sitzungen)
+└── workspace/                 → unter demselben Pfad im Container (schreibbar)
+    ├── project/               Klon des Zielprojekts (ARDAI_PROJECT_DIR, optional anders)
+    ├── <projekt>-worktrees/   Worktrees (worktreeRoot, relativ zur Projektwurzel)
+    └── ardai.container.json   Overrides der Projekt-Config (ORCHESTRATOR_CONFIG)
+```
+
+Nur `workspace/` ist für die Agenten beschreibbar. `compose.yaml`, `.env` und `secrets/` liegen bewusst daneben: Ein
+Agent könnte sonst die Compose-Datei ändern und sich beim nächsten Neustart mehr Rechte geben (z. B. einen Docker-Socket).
+`workspace/project` muss ein Git-Repository mit erstem Commit und Remote sein. Der Arbeitsbereich wird unter **demselben
+absoluten Host- und Container-Pfad** gemountet. Das ist für den optionalen Docker-Zugriff wichtig: Bind-Mount-Quellpfade
+von Docker-Befehlen werden vom Host-Daemon ausgewertet.
 Vorhandene verknüpfte Worktrees müssen zum verwendeten Host-Pfad passen.
 
 Keine Datenordner werden automatisch als root angelegt; fehlende Bind-Mount-Quellen
 führen zu einem Fehler. `.env` enthält Konfiguration und Secret-Dateipfade, keine
 Zugangsdaten. `.env` und `secrets/` sind aus Git und dem Docker-Build-Kontext ausgeschlossen.
 
+## Image bauen und veröffentlichen
+
+Das Image heißt `registry.example.com/ardai:latest` (`ARDAI_IMAGE` in `.env` überschreibt es), es gibt nur den Tag `latest`.
+Gebaut und gepusht wird auf einem Rechner mit Docker, der Server holt es nur:
+
+```sh
+docker compose build ardai     # oder buildx, siehe unten
+docker compose push ardai
+```
+
+Die beiden Agenten-CLIs (Codex, Claude) sind der einzige große Download beim Bauen. Ihre Schicht bleibt im Cache, solange das
+Dockerfile darüber und die Versionen gleich bleiben. Weil `CODEX_VERSION=latest` als Zeichenkette im Cache-Schlüssel steht, holt ein
+Neubau **nicht** automatisch neuere Versionen: dafür `docker compose build --no-cache ardai` oder die Version pinnen.
+
+**Langsame Leitung:** `# syntax=docker/dockerfile:1` lässt BuildKit den Tag `node:24-bookworm` gegen die Registry auflösen und die
+aktuelle Version laden, obwohl eine ältere lokal liegt. Mit dem Digest des lokalen Images (kein Download, das Basis-Image ist 1,65 GB):
+
+```sh
+DIGEST=$(docker image inspect node:24-bookworm --format '{{index .RepoDigests 0}}' | sed 's/^node@/node:24-bookworm@/')
+docker buildx build -t registry.example.com/ardai:latest --build-arg NODE_IMAGE="$DIGEST" .
+docker push registry.example.com/ardai:latest
+```
+
+Dabei entsteht das Image auf dem Node-Stand des lokalen Basis-Images. Das Dockerfile normalisiert die Zeilenenden der Skripte mit
+Shebang selbst, ein Windows-Checkout mit CRLF ist also unproblematisch.
+
+## Erststart auf dem Linux-Server
+
+Voraussetzungen: Docker Engine mit Compose-Plugin, ausgehender Zugriff auf Docker Hub, npm, GitHub, Atlassian,
+Anthropic und OpenAI. Alle Schritte im ardai-Verzeichnis auf dem Server.
+
+```sh
+# 1. Verzeichnisse und Secrets (Besitzer = ARDAI_UID/ARDAI_GID aus .env, hier der aktuelle Benutzer)
+cd ~/ardai                                   # = ARDAI_ROOT, mit compose.yaml und .env
+cp -n compose.example.yaml compose.yaml      # eigene Kopie: Image-Name (your.registry.local → deine Registry) anpassen
+mkdir -p workspace secrets/home
+chown -R "$(id -u):$(id -g)" workspace secrets
+chmod 700 secrets secrets/home && chmod 600 secrets/* secrets/home/.claude/.credentials.json secrets/home/.codex/auth.json
+
+# 2. Image aus der Registry holen (gebaut wird anderswo, siehe oben) und die Versionen der Agenten-CLIs prüfen
+#    (Codex ab 0.167, sonst kennt es neuere Modelle nicht)
+docker login registry.example.com
+docker compose pull
+docker compose run --rm --entrypoint codex ardai --version
+docker compose run --rm --entrypoint claude ardai --version
+
+# 3. Projekt klonen: im Container, damit dieselbe Anmeldung (ARDAI_GIT_TOKEN_FILE) getestet wird
+docker compose run --rm --workdir "$HOME/ardai/workspace" --entrypoint git ardai clone https://github.com/<owner>/<projekt>.git project
+
+# 4. Container-Overrides der Projekt-Config bereitstellen (Windows-Pfade, Code-Graph)
+cp docker/ardai.container.example.json workspace/ardai.container.json
+
+# 5. Einmalig: Hook und Integrations-Worktrees einrichten, dann starten
+docker compose run --rm --entrypoint ardai ardai init
+docker compose up -d && docker compose logs -f ardai
+```
+
+In `.env` stimmen vorher: `ARDAI_ROOT`, `ARDAI_UID`/`ARDAI_GID` (`id -u`, `id -g`) und
+`ORCHESTRATOR_CONFIG=${ARDAI_ROOT}/workspace/ardai.container.json`. Läuft der Webserver (z. B. nginx) auf demselben Host, `ARDAI_UI_HOST=127.0.0.1`
+lassen: `0.0.0.0` öffnet die Oberfläche unverschlüsselt auf allen Netzwerkschnittstellen. Der Container braucht einen **eigenen
+Klon** des Projekts; ein zweiter ardai auf demselben Klon (z. B. am Arbeitsplatz) konkurriert um State und Worktrees. Die
+Worktrees entstehen unterhalb von `workspace/` (`worktreeRoot` relativ zur Projektwurzel), also im Arbeitsbereich.
+
+Prüfen: `docker compose exec ardai ardai status`. Die Oberfläche ist unter `127.0.0.1:4711` erreichbar, per
+SSH-Tunnel (`ssh -L 4711:127.0.0.1:4711 user@server`) oder über den Webserver.
+
 ## Zugangsdaten
 
 Nur die tatsächlich benötigten Dateien unter `secrets/` ablegen und die passenden
-Dateipfade in `.env` aktivieren:
+Dateinamen in `.env` aktivieren. In den `*_FILE`-Variablen genügt der **reine Dateiname**: ardai sucht ihn im
+Secrets-Ordner, auf dem Host `$ARDAI_ROOT/secrets/<name>` (im Container `/run/secrets/<name>`, fest durch Compose). Ein
+Wert **mit Verzeichnis** wird unverändert verwendet und überschreibt das, zum Beispiel `/run/secrets/anderer_name` oder ein
+Pfad außerhalb des Containers, den du selbst eingebunden hast:
 
 | Variable | Beispielwert | Verwendung |
 | --- | --- | --- |
-| `CODEX_API_KEY_FILE` | `/run/secrets/codex_api_key` | Codex im nicht interaktiven API-Betrieb |
-| `ANTHROPIC_API_KEY_FILE` | `/run/secrets/anthropic_api_key` | Claude über API-Key |
-| `CLAUDE_CODE_OAUTH_TOKEN_FILE` | `/run/secrets/claude_oauth_token` | Claude-Abonnement-Token aus `claude setup-token` |
-| `ARDAI_JIRA_EMAIL_FILE` | `/run/secrets/jira_email` | Jira-Konto für direkte REST-Aktionen |
-| `ARDAI_JIRA_TOKEN_FILE` | `/run/secrets/jira_token` | Jira-API-Token |
-| `ARDAI_GIT_TOKEN_FILE` | `/run/secrets/git_token` | HTTPS-Git-Authentifizierung über Askpass |
-| `ARDAI_UI_TOKEN_FILE` | `/run/secrets/ui_token` | UI-Token; Compose verwendet standardmäßig diese Datei |
+| `CODEX_API_KEY_FILE` | `codex_api_key` | Codex im nicht interaktiven API-Betrieb |
+| `ANTHROPIC_API_KEY_FILE` | `anthropic_api_key` | Claude über API-Key |
+| `CLAUDE_CODE_OAUTH_TOKEN_FILE` | `claude_oauth_token` | Claude-Abonnement-Token aus `claude setup-token` |
+| `ARDAI_JIRA_EMAIL_FILE` | `jira_email` | Jira-Konto für direkte REST-Aktionen |
+| `ARDAI_JIRA_TOKEN_FILE` | `jira_token` | Jira-API-Token |
+| `ARDAI_GIT_TOKEN_FILE` | `git_token` | HTTPS-Git-Authentifizierung über Askpass |
+| `ARDAI_UI_TOKEN_FILE` | `ui_token` | UI-Token; Compose verwendet standardmäßig diese Datei |
+| `ARDAI_ADMIN_PASSWORD_FILE`, `ARDAI_OIDC_CLIENT_SECRET_FILE`, `ARDAI_API_TOKEN_FILE` | `<Dateiname>` | Anmeldung und MCP, siehe [Anmeldung, Pfadpräfix und Webserver](#anmeldung-pfadpräfix-und-webserver) |
 
 Secrets-Dateien enthalten jeweils nur den Wert. ardai liest die Agenten- und
 Jira-Secrets beim Start und gibt sie zur Laufzeit über die von den CLIs benötigten
@@ -101,6 +187,129 @@ aus `secrets/` mounten und `GIT_SSH_COMMAND` in einer Compose-Override setzen.
 SSH-Dateirechte müssen den Anforderungen von OpenSSH entsprechen.
 Git-Identität über die `GIT_AUTHOR_*`-/`GIT_COMMITTER_*`-Variablen in `.env` oder
 eine `.gitconfig` in `secrets/home` konfigurieren.
+
+## Anmeldung, Pfadpräfix und Webserver
+
+Im lokalen Betrieb schützt allein das UI-Token. Für den Betrieb auf einem Server kommen eine Anmeldung,
+ein Webserver mit TLS und ein MCP-Zugang für VS Code und Claude Code hinzu. Alles ist optional und wird
+nur über Umgebungsvariablen (Secrets als `*_FILE`) eingeschaltet.
+
+| Variable | Beispielwert | Verwendung |
+| --- | --- | --- |
+| `ARDAI_PUBLIC_URL` | `https://ardai.example.com/ardai` | Öffentliche Adresse einschließlich Präfix; nötig für OIDC (Rückkehradresse) und das Cookie |
+| `ARDAI_BASE_PATH` | `/ardai` | Nur, wenn der Proxy das Präfix **nicht** entfernt. Mit entferntem Präfix leer lassen |
+| `ARDAI_ADMIN_USER` | `admin` | Nur ohne OIDC: Name des lokalen Admins |
+| `ARDAI_ADMIN_PASSWORD_FILE` | `admin_password` | Nur ohne OIDC (z. B. im internen Netz): Passwort des lokalen Admins, mindestens 20 Zeichen. Nicht mit OIDC kombinierbar |
+| `ARDAI_OIDC_ISSUER` | `https://auth.example.com/realms/realm` | OpenID-Connect-Anbieter (bei Keycloak: Adresse des Realms) |
+| `ARDAI_OIDC_CLIENT_ID` | `ardai` | Client im Anbieter |
+| `ARDAI_OIDC_CLIENT_SECRET_FILE` | `oidc_client_secret` | Client-Geheimnis |
+| `ARDAI_OIDC_GROUP` | `ardai_dev` | Nur Mitglieder dieser Gruppe erhalten Zugriff |
+| `ARDAI_OIDC_GROUPS_CLAIM` | `groups` | Name des Gruppen-Claims (Vorgabe `groups`) |
+| `ARDAI_SESSION_HOURS` | `12` | Gültigkeit einer Sitzung (Vorgabe 12 Stunden) |
+| `ARDAI_API_TOKEN_FILE` | `api_token` | Schaltet den MCP-Endpunkt `/mcp` ein (Bearer-Token, mindestens 32 Zeichen) |
+| `ARDAI_INSTANCE_ID` | `server` | Seite „Instanzen“: welcher Eintrag der gemeinsamen Instanzliste diese Instanz ist. Ohne Angabe gilt der Rechnername des Containers, der sich bei jeder Neuerstellung ändert |
+| `ARDAI_INSTANCES_BRANCH` | `main` | Branch, auf dem `ardai.instances.json` gespeichert wird (Vorgabe `baseBranch`); braucht Push-Recht |
+
+```sh
+# Secrets erzeugen (nur wenn sie noch nicht existieren):
+test -s secrets/admin_password || openssl rand -base64 24 > secrets/admin_password
+test -s secrets/api_token      || openssl rand -hex 32     > secrets/api_token
+```
+
+**Anmeldung.** Für eine Anwendung im Internet gilt: nur OIDC. Sobald `ARDAI_OIDC_ISSUER` (oder, nur ohne OIDC,
+`ARDAI_ADMIN_PASSWORD_FILE`) gesetzt ist, verlangen alle Seiten eine Sitzung. Beides zusammen lehnt ardai beim
+Start ab: mit OIDC gibt es kein Passwortformular, das man angreifen könnte. Unvollständige Angaben brechen den Start ab, statt die Seite offen zu lassen. Das Token in der
+Adresse (`?t=`) gilt dann nicht mehr; Programme (CLI, Projektwechsel) verwenden weiter den Header
+`X-Orchestrator-Token`. Die Sitzung ist ein signiertes Cookie (HttpOnly, SameSite=Lax, bei https Secure). Sie
+überlebt Neustarts und „Änderungen laden“ und läuft nach `ARDAI_SESSION_HOURS` ab; sie lässt sich vorzeitig nur
+durch Wechsel des UI-Tokens beenden. Es gibt bewusst **keine Sperre nach Fehlversuchen**: hinter einem Proxy
+sieht ardai für alle dieselbe Absenderadresse, eine Sperre würde jedem Angreifer erlauben, alle auszusperren.
+Den Schutz vor Durchprobieren übernimmt Keycloak: im Realm unter *Realm settings → Security defenses → Brute
+force detection* einschalten und eine Passwort-Richtlinie sowie MFA festlegen. Beim MCP-Token und beim lokalen
+Passwort schützt die Länge (Zufallswerte aus `openssl rand`); jeder Fehlversuch wird zusätzlich verzögert.
+
+**Pfadpräfix.** Die Seiten verwenden ausschließlich relative Adressen und funktionieren deshalb unter `/`,
+`/ardai/` und jedem anderen Präfix. Der Proxy muss `/ardai` auf `/ardai/` umleiten (relative Adressen lösen sonst
+eine Ebene zu hoch auf) und entfernt das Präfix (Vorgabe) oder reicht es mit `ARDAI_BASE_PATH` durch.
+
+**TLS und Proxy (nginx).** Lokal läuft ardai über http auf `127.0.0.1`. TLS endet im Webserver davor; ardai
+braucht dafür keinen eigenen Dienst. Ausschnitt für den `server`-Block mit dem Zertifikat:
+
+```nginx
+location = /ardai { return 308 /ardai/$is_args$args; }
+location /ardai/ {
+    proxy_pass http://127.0.0.1:4711/;        # der Schrägstrich am Ende entfernt das Präfix
+    proxy_http_version 1.1;
+    proxy_read_timeout 300s;                  # MCP-Aufrufe mit wait=true dauern bis ca. 100 s (Vorgabe: 60 s)
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Ohne eigenes `proxy_set_header Host` sendet der Webserver `127.0.0.1:4711`; das akzeptiert ardai. Wer
+`Host $host` setzt, muss den Namen in `ARDAI_UI_ALLOWED_HOSTS` eintragen. In `.env` genügt dann
+`ARDAI_PUBLIC_URL=https://<domain>/ardai` (daraus folgen Rückkehradresse und das `Secure`-Cookie). Läuft der
+Webserver nicht auf demselben Host, `ARDAI_UI_HOST` auf eine erreichbare Adresse setzen und den Port nur für den
+Webserver freigeben. Der Port von ardai (4711) darf nicht aus dem Internet erreichbar sein.
+
+### OIDC mit Keycloak
+
+Einrichtung im Realm (Beispiel: Client `ardai`, Gruppe `ardai_dev`):
+
+1. **Clients → Create client:** Typ *OpenID Connect*, Client ID `ardai`. *Client authentication*
+   einschalten (vertraulicher Client), nur *Standard flow* aktivieren, *Direct access grants* ausschalten.
+2. **Valid redirect URIs:** `https://<domain>/ardai/oidc/callback` (genau diese Adresse, ohne Platzhalter).
+3. **Credentials:** das Client-Geheimnis in `secrets/oidc_client_secret` ablegen.
+4. **Gruppen-Claim:** *Clients → ardai → Client scopes → ardai-dedicated → Add mapper →
+   By configuration → Group Membership*. *Name* und *Token Claim Name* `groups`, *Full group path* **aus**,
+   *Add to ID token* und *Add to userinfo* **ein**.
+5. **Gruppe:** `ardai_dev` anlegen und die berechtigten Konten hinzufügen.
+6. **ardai:** `ARDAI_OIDC_ISSUER=https://auth.example.com/realms/your_realm`,
+   `ARDAI_OIDC_CLIENT_ID=ardai`, `ARDAI_OIDC_GROUP=ardai_dev`, dazu die Secret-Datei und
+   `ARDAI_PUBLIC_URL`.
+
+ardai nutzt den Authorization-Code-Flow mit PKCE, prüft Signatur, Aussteller, Zielgruppe, Ablauf und Nonce des
+ID-Tokens gegen die Schlüssel des Anbieters und liest die Gruppen aus dem ID-Token, sonst aus dem Userinfo.
+Gruppen mit und ohne führenden Schrägstrich werden gleich behandelt. Fällt Keycloak aus, kommt man über die
+Weboberfläche nicht hinein. Notzugang: auf dem Server ardai mit angepasster `.env` ohne `ARDAI_OIDC_ISSUER`
+starten (dann gilt wieder das UI-Token in der Adresse, nur über einen SSH-Tunnel zu `127.0.0.1`) oder das
+CLI/MCP mit den Tokens verwenden, die nicht von Keycloak abhängen.
+
+Typische Fehlerbilder: *„Kein Zugriff: … nicht zur Gruppe“* → Mapper fehlt oder *Add to ID token/userinfo* ist
+aus. *Invalid redirect_uri* → Adresse im Client weicht von `ARDAI_PUBLIC_URL` + `/oidc/callback` ab.
+*Anmeldung fehlgeschlagen* → im Log von ardai steht der Grund (z. B. falscher Aussteller: bei älteren Keycloak-Versionen
+enthält die Adresse `/auth`).
+
+### MCP-Zugang
+
+Mit `ARDAI_API_TOKEN_FILE` stellt ardai unter `<ARDAI_PUBLIC_URL>/mcp` einen MCP-Server bereit (Streamable HTTP,
+ohne Sitzungen). Er verwendet ein eigenes Bearer-Token, unabhängig vom Browser-Login, und akzeptiert weder das
+UI-Token noch eine Sitzung. Er bietet Status, Entwürfe, Gespräch mit dem Refinement-Agenten, Freigabe, Übergabe,
+`main`-Hinweis und `merge-main`. Alles mit Wirkung nach außen verlangt `confirm=true`, das das Modell erst nach
+ausdrücklicher Bestätigung setzen soll.
+
+```sh
+claude mcp add --transport http --scope user ardai https://<domain>/ardai/mcp   --header "Authorization: Bearer $(cat secrets/api_token)"
+```
+
+**Protokoll.** Jeder MCP-Zugriff wird festgehalten, im Log (`docker compose logs ardai`) und dauerhaft in
+`<runtimeDir>/mcp-access.log` (eine JSON-Zeile je Ereignis, Modus 0600, ab 5 MB wird auf `.1` gedreht):
+
+- `login`: erste Anmeldung eines Absenders, und wieder nach 30 Minuten Pause (die Anmeldung gilt je Anfrage, es gibt keine Sitzung);
+- `denied`: abgelehnte Versuche mit Grund (*Token fehlt*, *Token falsch*, *Origin nicht erlaubt*); mehr als zehn je Absender und Minute
+  werden zu einer Sammelmeldung zusammengefasst;
+- `call`: jeder ausgeführte Werkzeugaufruf, nur mit Namen und Ergebnis (ok/Fehler), nie mit Argumenten.
+
+Das gezeigte Token wird nie protokolliert. Als `source` steht die Verbindungsadresse. Hinter einem Proxy ist das der Proxy; den
+Header `X-Forwarded-For` hält ardai getrennt als `forwarded` fest und kennzeichnet ihn als ungeprüft, weil ihn jeder Client setzen kann.
+Fremde Texte wie der `User-Agent` werden auf druckbares ASCII gekürzt, damit sie keine Logzeilen fälschen können.
+
+**Zwischen Instanzen** (Seite „Instanzen“, `ardai transfer`) darf die Adresse der Gegenstelle auch `http://` sein, etwa im lokalen
+Netz. Das Token geht dann im Klartext über die Leitung; über öffentliche Verbindungen gehört TLS davor. Die empfangende Instanz
+muss dafür erreichbar sein: `ARDAI_UI_HOST=0.0.0.0` (oder die LAN-Adresse) und bei Namen statt IP-Adressen `ARDAI_UI_ALLOWED_HOSTS`.
+
+Für VS Code kann dieselbe Adresse in `.vscode/mcp.json` stehen; das Token gehört nicht in ein eingechecktes
+Repository. Das Token ist einzeln widerrufbar: Datei ändern und ardai neu starten.
 
 ## Start und Bedienung
 
@@ -130,13 +339,48 @@ Vor einem Wechsel zwischen Direkt- und Containerbetrieb den bisherigen Betrieb b
 Vor `docker compose down` laufende Arbeit mit `ardai stop` stoppen und das Ende des
 Runners abwarten. Projektzustand, Arbeitsdateien und Anmeldungen bleiben in den Bind-Mounts.
 
-## Host-Docker, Netzwerk und Updates
+## Docker-Zugriff und Phasentests (optional)
 
-Der Socket `/var/run/docker.sock` wird eingebunden. `DOCKER_GID` muss zur Gruppe
-dieses Sockets passen; bei Rootless-Docker `DOCKER_SOCKET` entsprechend setzen.
-Damit können Agenten Docker- und Compose-Befehle auf dem Host ausführen. Dieser
-Zugriff erlaubt weitreichende Änderungen am Host und ist für vertrauenswürdige
-Aufgaben gedacht. Container, die ein Agent startet, benötigen ihre eigene Bereinigung.
+**Standard: kein Docker-Zugriff.** Der Container läuft als unprivilegierter Benutzer (`ARDAI_UID`/`ARDAI_GID`),
+ohne Docker-Socket und ohne zusätzliche Gruppen. Phasentests (Playwright und Container-Stacks pro Epic) werden
+dann **nicht eingeplant** (`ARDAI_PHASE_TESTS=off`). Folgen: Agenten können keine `docker`-/`docker compose`-Befehle
+ausführen, Aufgaben mit Docker-abhängigen Tests laufen nicht, und es gibt keine automatischen Phasentests. Alles
+andere (Aufgaben, Refinement, Review, Übergabe, MCP) funktioniert unverändert.
+
+**Einschalten.** Der Socket `/var/run/docker.sock` gibt Zugriff auf den Docker-Daemon des **Hosts**, und das ist
+dort gleichbedeutend mit root-Rechten. Agenten laufen mit abgeschalteten Berechtigungsprüfungen und könnten den
+Host dann verändern. Nur für vertrauenswürdige Aufgaben aktivieren. In `.env`:
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.docker.yaml
+DOCKER_GID=<Ausgabe von: stat -c '%g' /var/run/docker.sock>
+# Rootless-Docker: DOCKER_SOCKET=/run/user/<uid>/docker.sock
+```
+
+Danach den Container neu erstellen (`docker compose up -d`). `DOCKER_GID=0` ist die Gruppe `root` und nur richtig, wenn
+der Socket `root:root` gehört. **Ausschalten:** beide Zeilen entfernen und den Container neu erstellen. Der Schalter
+`ARDAI_PHASE_TESTS` (`on`/`off`, überstimmt `phaseTests.enabled`) lässt sich auch einzeln setzen, etwa um bei
+vorhandenem Docker-Zugriff keine Phasentests einzuplanen. Container, die ein Agent startet, benötigen ihre eigene
+Bereinigung. Der Arbeitsbereich wird unter demselben absoluten Pfad gemountet, damit die Bind-Mount-Quellen von
+Docker-Befehlen auf dem Host stimmen.
+
+## CPU-Priorität
+
+ardai läuft standardmäßig als Hintergrundlast: `cpu_shares: 256` (`ARDAI_CPU_SHARES`, Docker-Standard 1024). Das
+ist ein relatives Gewicht und wirkt **nur bei Auslastung**: konkurrieren ardai und ein Standard-Container um die
+CPU, bekommt ardai gut ein Viertel (auf cgroup v2 Gewicht 35 gegen 100). Ist die CPU frei, nutzt ardai sie voll.
+`ARDAI_CPUS` setzt zusätzlich eine harte Obergrenze (z. B. `2`; `0` = keine). Speicher und Festplatte werden nicht
+begrenzt. Unter Docker Desktop gilt die Gewichtung nur innerhalb der Docker-VM.
+
+**Agenten gegenüber der Oberfläche.** Zusätzlich laufen alle Agentenprozesse (Claude, Codex und ihre Kindprozesse,
+also auch Tests und Builds) mit einem höheren `nice`-Wert: `ARDAI_AGENT_NICE=10` (0–19; `0` = unverändert). Das
+hält die Weboberfläche und den Orchestrator flüssig, wenn ein Agent die CPU auslastet. Dieser Wert wirkt nur
+gegenüber Prozessen **derselben** cgroup, im Container also gegenüber ardai selbst. Gegenüber dem Host und anderen
+Containern ist `cpu_shares` das richtige Mittel, nicht `nice`: der Kernel gewichtet zuerst die cgroups. Beide
+Einstellungen ergänzen sich. Unter Windows wählt `ARDAI_AGENT_NICE` die Prioritätsklasse (10 = „niedriger als
+normal“). Ohne Sonderrechte kann ein Prozess seine Kinder nur abwerten, nicht aufwerten; das reicht hier.
+
+## Netzwerk und Updates
 
 Für Remote-Zugriff die Loopback-Bindung beibehalten und einen SSH-Tunnel verwenden:
 
@@ -149,8 +393,10 @@ Compose setzen. Für Reverse-Proxies die erlaubten HTTP-Host-Angaben explizit mi
 `ARDAI_UI_ALLOWED_HOSTS=ardai.example.com` konfigurieren. Token-Prüfung bleibt aktiv.
 Bei Bridge-Netzwerk innerhalb des Containers `ARDAI_UI_HOST=0.0.0.0` setzen und
 die Host-Portfreigabe ausdrücklich begrenzen; beim Host-Netzwerk keine `ports:` setzen.
-Im Direktbetrieb liest ardai `.env` aus dem Aufrufverzeichnis; explizite
-Prozess-Umgebungsvariablen haben Vorrang. Dateien-Secrets funktionieren dort ebenfalls.
+Im Direktbetrieb liest ardai seine Einstellungen aus `.ardai.env` (gesucht ab dem Startordner aufwärts bis zum Projektstamm, also
+bis zum ersten Ordner mit `.git` oder `ardai.config.json`). Die `.env` des Projekts wird dann bewusst nicht gelesen, damit sie nicht
+mit der von docker compose oder der Anwendung kollidiert. Nur ohne `.ardai.env` gilt wie bisher die `.env` im Startordner. Explizite
+Prozess-Umgebungsvariablen haben immer Vorrang; beim Start nennt das Log die gelesene Datei. Dateien-Secrets funktionieren dort ebenfalls.
 
 „Änderungen neu laden“ startet den ardai-Prozess innerhalb des laufenden Containers
 neu und liest Konfiguration und Secrets erneut. Laufende Aufgaben dürfen vorher

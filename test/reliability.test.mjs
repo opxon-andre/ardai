@@ -517,3 +517,55 @@ test('web UI responds while task preparation is waiting on Git fetch', async (t)
     await until(() => child.exitCode !== null || child.signalCode !== null, 'Runner did not exit');
   }
 });
+
+
+test('agent switch drains a running task, persists and resumes queued work through the API', async (t) => {
+  const f = fixture(t);
+  initGit(f.root);
+  const gate = path.join(f.root, 'release-agent');
+  const marker = path.join(f.root, 'agent-starts');
+  const mock = `const fs = require('node:fs'); process.stdin.resume();
+    fs.appendFileSync(${JSON.stringify(marker)}, 'started\\n');
+    setInterval(() => { if (fs.existsSync(${JSON.stringify(gate)})) process.exit(1); }, 25);`;
+  fs.writeFileSync(path.join(f.root, CONFIG_NAME), JSON.stringify({ runtimeDir: 'runtime', worktreeRoot: 'worktrees',
+    tickSeconds: 0.05, maxAttempts: 1, checkpointMinutes: 0, budget: { enabled: false }, ui: { port: 0 },
+    agents: { claude: { enabled: false }, codex2: { enabled: false },
+      codex: { enabled: true, command: process.execPath, commandPrefix: ['-e', mock, '--'], args: ['exec'], sessionsDir: path.join(f.root, 'sessions') } },
+  }));
+  f.state.tasks.forEach((task, i) => Object.assign(task, { status: 'ready', branch: `task/switch-${i}` }));
+  f.write();
+  const env = { ...process.env }; delete env.ORCHESTRATOR_CONFIG;
+  const child = spawn(process.execPath, [cli, 'run'], { cwd: f.root, env, windowsHide: true });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  try {
+    await until(() => fs.existsSync(marker) && /http:\/\/127\.0\.0\.1:\d+\/\?t=/.test(output), 'Agent/UI did not start: ' + output);
+    const url = new URL(output.match(/http:\/\/127\.0\.0\.1:\d+\/\?t=[A-Za-z0-9_-]+/)[0]);
+    const post = (body) => fetch(new URL('/api/agent-enabled', url), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Orchestrator-Token': url.searchParams.get('t') }, body: JSON.stringify(body),
+    });
+    for (const body of [{ agent: 'missing', enabled: true }, { agent: 'codex', enabled: 'false' }]) {
+      assert.equal((await post(body)).status, 400);
+    }
+    assert.equal((await post({ agent: 'codex', enabled: false })).status, 200);
+    await until(() => f.read().agents.codex.enabled === false, 'Disable was not persisted');
+    assert.equal(f.read().tasks[0].status, 'running');
+    assert.equal(f.read().tasks[1].status, 'ready');
+    const fragment = await fetch(new URL('/fragment', url), { headers: { 'X-Orchestrator-Token': url.searchParams.get('t') } }).then((r) => r.text());
+    assert.match(fragment, /deaktiviert nach dieser Aufgabe/);
+    fs.writeFileSync(gate, 'finish');
+    await until(() => f.read().tasks[0].status === 'failed', 'Current attempt did not finish naturally');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(f.read().tasks[1].status, 'ready');
+    assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1);
+    assert.notEqual(f.read().agents.codex2.enabled, true, 'Sibling remains disabled');
+    assert.equal((await post({ agent: 'codex', enabled: true })).status, 200);
+    await until(() => f.read().tasks[1].status === 'failed', 'Enabling did not resume the queue: ' + output);
+    assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 2);
+    assert.equal(f.read().agents.codex.enabled, true);
+  } finally {
+    fs.writeFileSync(gate, 'finish'); child.kill();
+    await until(() => child.exitCode !== null || child.signalCode !== null, 'Runner did not exit');
+  }
+});

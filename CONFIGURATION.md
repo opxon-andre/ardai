@@ -15,7 +15,7 @@ bereits laufende Aktionen werden vor einem geordneten Beenden noch abgeschlossen
 Direktbetrieb und Container-Betrieb verwenden dieselbe Konfiguration.
 [Container-Anleitung](CONTAINER.md): Bind-Mounts, Secrets und Host-Docker.
 `ARDAI_UI_HOST`, `ARDAI_UI_PORT` und `ARDAI_UI_ALLOWED_HOSTS` überschreiben die UI-
-Einstellungen. Standard bleibt `127.0.0.1:4711`. Im Direktbetrieb wird `.env` aus
+Einstellungen. Standard bleibt `127.0.0.1:4711`. Im Direktbetrieb wird `.ardai.env` (sonst `.env`) aus
 dem Aufrufverzeichnis gelesen; vorhandene Prozessvariablen haben Vorrang.
 API-Zugangsdaten können aus den in `CONTAINER.md` beschriebenen `_FILE`-Variablen
 geladen werden, ohne sie in der Projekt-Config zu speichern.
@@ -108,7 +108,7 @@ mit Token für die erkannten privaten LAN- und VPN-Adressen. Einen solchen Link
 auf dem Handy im gleichen Netz oder über eine ins LAN geroutete VPN-Verbindung
 öffnen. Der Standard ohne `--lan` bleibt `127.0.0.1:4711`.
 
-Dauerhaft lässt sich im Projektverzeichnis in `.env` setzen:
+Dauerhaft lässt sich im Projektverzeichnis in `.ardai.env` setzen (nicht in der `.env` des Projekts, die ardai dann ignoriert):
 
 ```dotenv
 ARDAI_UI_HOST=0.0.0.0
@@ -166,7 +166,7 @@ wird dadurch nicht automatisch aktualisiert.
 | --- | --- | --- |
 | `runtimeDir` | `.orchestrator` | Verzeichnis für alle zentralen Laufzeitdateien |
 | `resultsDir` | `.orchestrator/results` | HTML-Momentaufnahmen der Testergebnisse |
-| `worktreeRoot` | `../ardai-worktrees` | Git-Worktrees `<worktreeRoot>/<agent>` und `integration` |
+| `worktreeRoot` | `../ardai-worktrees-{project}` | Git-Worktrees `<worktreeRoot>/<agent>` und `integration`; `{project}` ist Repository-Name plus ID. Vorhandene alte Worktrees bleiben erhalten. |
 | `hooks.prePush` | `null` | Eigener Hook relativ zur Projektwurzel; `null` verwendet den mitgelieferten Hook |
 | `contextDocs[].path` | keine Dokumente | Projektdateien, die Agenten als Kontext erhalten |
 | `protocolAddendum` | `ardai.protocol.md` (Branding siehe unten) | Optionaler Protokoll-Zusatz relativ zur Projektwurzel |
@@ -228,13 +228,16 @@ im Repo-Root enthält die bisherigen Projekteinstellungen.
 | `schemaVersion` | Aktuelle Version `2`; fehlt das Feld, gilt Version `1` |
 | `language`, `ui.enabled`, `ui.port` | Sprache (`de`/`en`), automatische Web-Oberfläche, Port |
 | `jiraBaseUrl`, `source` | Jira-URL, Quelltyp, Cloud-ID, Stop-Label und To-Do-Status |
+| `source.projectKey`, `source.storyType`, `source.subtaskType` | Optional, nur für die Anforderungserfassung: Jira-Projekt, in dem Entwürfe als Story mit Subtasks angelegt werden (Vorgabe `Story` / `Sub-task`; ohne `projectKey` schlägt die Übergabe fehl) |
 | `checkpointMinutes` | Default `10`: ardai sichert den Stand laufender Aufgaben alle n Minuten unter `refs/ardai/wip/<Aufgabe>` (temporärer Index, Branch und Index des Agenten bleiben unberührt) und pusht den Ref; `0` schaltet das ab |
+| `pushCheckpoints` | `true` | Sicherungs-Ref `refs/ardai/wip/<Aufgabe>` nach jedem Checkpoint zum Remote pushen; `false` hält Checkpoints nur lokal (weniger Upload). |
+| `pushSteps` | `true` | `step DONE` pusht den Task-Branch nach jedem Teilziel; `false` committet nur lokal. Der Branch wird bei Stopp/Outage gepusht, der gemergte Integration-Branch nach Abschluss der Aufgabe. |
 | `ollama` | Optional, Default an: `enabled`, `url` (`http://localhost:11434`), `model`, `timeoutSeconds`. Formuliert den Review-Kommentar im Ticket lokal um; bei Fehler, Timeout oder fehlenden Branch-/Testangaben gilt immer der Vorlagentext `jira.comment.*` |
 | `remote`, `baseBranch`, `integrationBranch` | Git-Remote und Zielbranches |
 | `tickSeconds`, `reimportMinutes` | Scheduler-Intervall und erneuter Aufgabenimport |
 | `autoStartRunner` | Boolean, Default `false`: `retry`/`answer` starten ohne laufenden Runner nur bei `true` einen Hintergrund-Runner für den gesamten State. `--start` erlaubt den Start pro Aufruf. `run`/`work` sind selbst ausdrückliche Startbefehle |
 | `maxRunMinutes`, `maxAttempts`, `fallbackBackoffMinutes` | Laufzeitlimit, Versuche und Rückfallpause |
-| `budget` | Token-Budget je Aufgabe (`enabled`, `window`, `minSamples`, `hardFactor`, `graceFactor`, `reviewerModel`): Schätzung aus dem gleitenden Durchschnitt der letzten fertigen Aufgaben gleicher Größe, harte Grenze bei `hardFactor` (150 %), danach Prüfung; nur bei eindeutigem Abschlusssignal gilt bis `graceFactor` (160 %), sonst entscheidet ein Mensch |
+| `budget` | Token-Budget je Aufgabe (`enabled`, `window`, `minSamples`, `estimateFactor`, `hardFactor`, `graceFactor`, `rebaseFactor`, `reviewerModel`): Schätzung = gleitender Durchschnitt der letzten fertigen Aufgaben gleicher Größe × `estimateFactor` (1,5), harte Grenze bei `hardFactor` (200 % der Schätzung), danach Prüfung; nur bei eindeutigem Abschlusssignal gilt bis `graceFactor` (250 %), entschieden vom jeweils anderen Agenten (Codex↔Claude), sonst entscheidet ein Mensch |
 | `quotaThresholdPercent` | Grenze für die Kontingent-Sperre |
 | `phaseTests.skipEpics`, `phaseTestComposeProject` | Phasentest-Ausnahmen und Compose-Projektname |
 | `codeGraph.python` | Python-Executable für das optionale Graph-MCP |

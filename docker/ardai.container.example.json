@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 2,
+  "codeGraph": { "python": null },
+  "ollama": { "enabled": false },
+  "agents": {
+    "codex": { "command": "codex", "sessionsDir": "~/.codex/sessions" }
+  }
+}

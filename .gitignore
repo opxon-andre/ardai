@@ -13,9 +13,13 @@ run.lock
 
 # Local configuration and secrets
 .env
+.ardai.env
 .env.*
 !.env.example
+# Your own Compose file (private registry etc.): copy compose.example.yaml to compose.yaml
+compose.yaml
 secrets/
+workspace/
 *.pem
 *.key
 
@@ -38,3 +42,6 @@ results/
 test/.reliability-*/
 
 todo/
+
+# Private deployment notes (the public CONTAINER.md is the generic version)
+CONTAINER.local.md

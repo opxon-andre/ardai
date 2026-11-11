@@ -43,6 +43,20 @@ test('step DONE appends the entry, commits everything and pushes in one call', (
   assert.equal(git(f.remote, 'rev-parse', 'task/T-1'), git(f.work, 'rev-parse', 'HEAD'));
 });
 
+test('ARDAI_PUSH_STEPS=0 makes step DONE commit locally without pushing', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const before = process.env.ARDAI_PUSH_STEPS;
+  process.env.ARDAI_PUSH_STEPS = '0';
+  t.after(() => { if (before === undefined) delete process.env.ARDAI_PUSH_STEPS; else process.env.ARDAI_PUSH_STEPS = before; });
+  fs.writeFileSync(path.join(f.work, 'feature.txt'), 'x');
+  const result = step('DONE', 'Teil lokal', { cwd: f.work, agent: 'codex' });
+  assert.equal(result.committed, true);
+  assert.equal(result.pushed, false);
+  assert.equal(git(f.work, 'log', '-1', '--format=%s'), 'T-1: Teil lokal');
+  assert.equal(git(f.remote, 'branch', '--list', 'task/T-1'), '');
+});
+
 test('step NOTE and START only write the entry, nothing is committed', (t) => {
   const f = fixture();
   t.after(f.cleanup);

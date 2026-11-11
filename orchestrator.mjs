@@ -7,32 +7,50 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readJson, nowIso, log, expandEnv, sh, shAsync } from './lib/util.mjs';
+import { readJson, writeJsonAtomic, nowIso, log, expandEnv, sh, shAsync } from './lib/util.mjs';
 import { Git, renderPrePushHook } from './lib/git.mjs';
-import { AgentRun, latestCodexRateLimits, familyOverage } from './lib/agents.mjs';
+import { AgentRun, latestCodexRateLimits, familyOverage, agentEnabled } from './lib/agents.mjs';
 import { taskPrompt, resumePrompt, importPrompt } from './lib/prompts.mjs';
 import { spawn } from 'node:child_process';
 import { renderReport, buildReportHtml } from './lib/report.mjs';
+import { buildHelpHtml } from './lib/help.mjs';
 import { runSourceAction, killTree, isAlive } from './lib/sources.mjs';
-import { loadJiraAuth, REST_ACTIONS } from './lib/jira.mjs';
+import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
-import { openBrowser, cliLaunchers } from './lib/platform.mjs';
+import { openBrowser, cliLaunchers, agentNice } from './lib/platform.mjs';
 import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
 import { makeT } from './lib/i18n.mjs';
-import { planPhaseTests } from './lib/phasetests.mjs';
+import { planPhaseTests, phaseTestsEnabled } from './lib/phasetests.mjs';
 import { RUNNABLE, depsDone as dependenciesDone, selectTask as selectPlannedTask } from './lib/planning.mjs';
 import { hintsMarkdown, collectHints } from './lib/hints.mjs';
 import { formatLine, listLogs, tailActivity, parseLogName, agentKind } from './lib/activity.mjs';
-import { taskUsage } from './lib/usage.mjs';
+import { taskUsage, weeklyLimitHit } from './lib/usage.mjs';
 import { ReportStatistics } from './lib/report-statistics.mjs';
+import { resetUsage, usageSeries } from './lib/usage-history.mjs';
 import { GraphStatistics } from './lib/graph-stats.mjs';
 import { summarize as summarizeHandoff } from './lib/handoff.mjs';
 import { BUDGET_DEFAULTS, estimateTokens, budgetFor, budgetState, rebaseBudget, failureFingerprint, reviewPrompt, parseVerdict, fmtTokens } from './lib/budget.mjs';
-import { loadProject, loadState, saveState } from './lib/project.mjs';
+import { loadProject, loadState, saveState, projectIdentity } from './lib/project.mjs';
+import { addProject, projectList, removeProject, openProject } from './lib/projects.mjs';
 import { parseEdits, patchTask, followUpIdentity, extendDomain } from './lib/task-edits.mjs';
+import { draftCommand, draftsDir, parseDraftArgs } from './lib/draft-cli.mjs';
+import { loadDrafts, loadDraft, saveDraft, refinementGaps, immediateEligibility, bundleFor } from './lib/refinement.mjs';
+import { startJob, jobActive, activeJobCount, recoverOrphanedJobs } from './lib/refine-agent.mjs';
+import { handover } from './lib/handover.mjs';
+import { buildRequirementsHtml } from './lib/requirements-ui.mjs';
+import { createAuth } from './lib/auth.mjs';
+import { createMcp } from './lib/mcp.mjs';
+import { buildTools } from './lib/mcp-tools.mjs';
+import { LOCKABLE, exportBundle, checkBundle, mergeBundle, releaseTasks, sameRepository, formatReport, scheduleTransfer, cancelTransfer, transferDue, failTransfer, completeTransfer } from './lib/state-sync.mjs';
+import { instancesFile, peerTokensFile, selfId, readInstances, commitInstances, withInstance, withoutInstance, setPeerToken, peerToken, describeInstances } from './lib/instances.mjs';
+import { followClaim, followFail, FOLLOW_POLL_MS } from './lib/pull-follow.mjs';
+import { probeInstance } from './lib/instance-probe.mjs';
+import { detach as detachStart, down as detachDown, waitForUrls, DETACHABLE } from './lib/detach.mjs';
+import { buildInstancesHtml } from './lib/instances-ui.mjs';
+import { callRemote, remoteToken } from './lib/state-transfer.mjs';
 
 import { DEFAULT_BRAND, loadToolBrand, ORCHESTRATOR_AGENT, cliNames, protocolAddendum, hasStoppedLabel } from './lib/brand.mjs';
 
@@ -42,7 +60,8 @@ function printActivity(agent, taskId, a) {
   console.log(`${t} ${agent}/${taskId} ${ACTIVITY_MARK[a.kind] || '•'} ${a.text}`);
 }
 
-try { loadEnvironment(); } catch (err) { console.error(err.message); process.exit(1); }
+let envFileUsed = null;
+try { envFileUsed = loadEnvironment(); agentNice(); } catch (err) { console.error(err.message); process.exit(1); }
 const [cmd, ...args] = process.argv.slice(2);
 if (!cmd || ['help', '--help', '-h'].includes(cmd)) {
   let brand = loadToolBrand();
@@ -57,6 +76,16 @@ if (cmd === 'install-cli') {
   catch (err) { if (!err.message.startsWith('No ')) throw err; }
   cmdInstallCli(args, brand); process.exit(0);
 }
+if (cmd === 'projects') {
+  try {
+    const [action = 'list', root, ...rest] = args;
+    if (action === 'add') console.log(JSON.stringify(addProject(root, rest.join(' ')), null, 2));
+    else if (action === 'remove') removeProject(root);
+    else if (action === 'list') console.log(JSON.stringify(projectList(), null, 2));
+    else throw new Error('projects: list | add <Repository> [Name] | remove <ID>');
+  } catch (error) { console.error(error.message); process.exit(1); }
+  process.exit(0);
+}
 // step/handoff are used by the agents inside their worktree: no project config, no state, minimal output.
 if (cmd === 'step' || cmd === 'handoff') {
   const { run } = await import('./lib/handoff.mjs');
@@ -67,6 +96,22 @@ try { project = loadProject({ init: cmd === 'init' }); }
 catch (err) { console.error(err.message); process.exit(1); }
 const reloadContext = await receiveReload();
 const { repoRoot, config, runtimeDir, stateFile, reportFile, hintsFile, resultsDir, lockFile, inboxFile, logDir } = project;
+if (cmd === 'down') {
+  const stopped = detachDown({ runtimeDir });
+  console.log(stopped.length ? `Beendet: ${stopped.map((s) => `${s.cmd} (PID ${s.pid})`).join(', ')}` : 'Kein abgekoppelter ardai-Prozess gefunden.');
+  process.exit(0);
+}
+if (DETACHABLE.includes(cmd) && args.includes('--detach')) {
+  const result = detachStart({ script: fileURLToPath(import.meta.url), cmd, args, runtimeDir, cwd: process.cwd() });
+  console.log(result.already ? `ardai ${cmd} läuft bereits (PID ${result.pid}).` : `ardai ${cmd} im Hintergrund gestartet (PID ${result.pid}).`);
+  // Das Ziel steht erst im Protokoll, wenn der Hintergrundprozess den Port gebunden hat (nur serve und run mit Oberfläche).
+  if (!result.already && !args.includes('--no-ui')) {
+    const urls = await waitForUrls({ logFile: result.logFile, offset: result.offset, pid: result.pid });
+    console.log(urls.length ? `Erreichbar unter:\n${urls.map((u) => `  ${u}`).join('\n')}` : 'Adresse noch nicht bekannt: siehe Protokoll (Start dauert länger oder ist fehlgeschlagen).');
+  }
+  console.log(`Protokoll: ${result.logFile}\nBeenden: ardai down`);
+  process.exit(0);
+}
 const link = (file) => pathToFileURL(file).href; // in VS Code/Windows Terminal per Strg+Klick öffnbar
 const git = new Git(repoRoot, config);
 const brand = config.brand;
@@ -85,7 +130,8 @@ const verbose = process.argv.includes('--verbose') || process.argv.includes('-v'
 const graphStatistics = new GraphStatistics({ repoRoot, worktreeRoot: git.worktreeRoot,
   agents: config.agents, enabled: Boolean(config.codeGraph?.python),
   onUpdate: () => { try { renderLiveReport(); } catch { /* next report retries */ } } });
-const reportStatistics = new ReportStatistics({ logDir,
+const historyFile = path.join(runtimeDir, 'usage-history.json');
+const reportStatistics = new ReportStatistics({ logDir, historyFile,
   agents: Object.fromEntries(Object.entries(config.agents).map(([name, agent]) => [name, { kind: agent.kind }])),
   codexSessions: [...new Set(Object.values(config.agents).filter((a) => a.kind === 'codex' && a.sessionsDir).map((a) => expandEnv(a.sessionsDir)))],
   qualityFile: config.quality?.summaryFile ? path.resolve(repoRoot, config.quality.summaryFile) : null,
@@ -112,11 +158,32 @@ function save() {
 }
 
 // Verbrauch je Aufgabe und Kapazität je Agent – beides aus den Logs gelesen.
+// Hinweis auf Commits in main, die der Integrationsbranch noch nicht enthält. Der Fetch läuft nur in
+// langlebigen Prozessen (Runner, Web-Oberfläche), im Hintergrund und höchstens alle 5 Minuten.
+const MAIN_AHEAD_TTL_MS = 5 * 60_000;
+let uiPort = null;
+let mainAheadCache = null;
+let mainAheadRefreshing = false;
+function mainAheadSnapshot() {
+  const longLived = isRunner || uiPort !== null;
+  if (longLived && !mainAheadRefreshing && (!mainAheadCache || Date.now() - mainAheadCache.at > MAIN_AHEAD_TTL_MS)) {
+    mainAheadRefreshing = true;
+    (async () => {
+      try { await git.fetchAsync(); mainAheadCache = { at: Date.now(), info: git.mainAhead() }; }
+      catch (error) { mainAheadCache = { at: Date.now(), info: null }; log('main-Vergleich:', error.message); }
+      finally { mainAheadRefreshing = false; }
+    })();
+  }
+  return mainAheadCache?.info || null;
+}
+
 function reportData() {
   const statistics = reportStatistics.snapshot();
   const { ui: _uiConfig, ...cfg } = config; // "ui" ist hier die Server-Konfiguration, nicht die Seitensteuerung
   const overage = Object.fromEntries(Object.keys(config.agents).map((n) => [n, agentCfgFor(n).allowOverage]));
-  return { ...cfg, ...statistics, statisticsLoading: statistics.loading, graphStats: graphStatistics.snapshot(), overage };
+  const registered = projectList();
+  const currentProject = registered.find((p) => p.id === project.projectId) || { id: project.projectId, name: path.basename(repoRoot), root: repoRoot };
+  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), overage, weeklyLimits: state.weeklyLimit || {} };
 }
 
 function renderLiveReport() {
@@ -154,7 +221,7 @@ const running = () => state.tasks.filter((t) => t.status === 'running');
 // liegt im State (über Web/CLI umschaltbar), config.json liefert nur den Standard.
 function agentCfgFor(name) {
   const base = config.agents[name];
-  return { ...base, allowOverage: familyOverage(config.agents, state, name) };
+  return { ...base, enabled: agentEnabled(config.agents, state, name), allowOverage: familyOverage(config.agents, state, name) };
 }
 
 function addNote(task, note) {
@@ -164,10 +231,20 @@ function addNote(task, note) {
 
 // ---------------------------------------------------------------- Verfügbarkeit
 
+// Wochenlimit je Agentenfamilie (Prozent des Wochenfensters, im State, per Schieberegler gesetzt). Bei Erreichen werden keine
+// neuen Aufgaben mehr gestartet, bis das Fenster zurückgesetzt wird oder das Limit angehoben wird; laufende Aufgaben laufen aus.
+function weeklyLimitReached(name) {
+  const kind = config.agents[name]?.kind;
+  const limit = state.weeklyLimit?.[kind];
+  if (!kind || !(limit > 0 && limit < 100)) return false;
+  return weeklyLimitHit(reportStatistics.snapshot().capacity?.[kind], limit);
+}
+
 function isAvailable(name) {
-  const cfg = config.agents[name];
+  const cfg = agentCfgFor(name);
   const a = state.agents[name];
   if (!cfg.enabled) return false;
+  if (weeklyLimitReached(name)) return false;
   const now = Date.now();
   if (a.blockedUntil && new Date(a.blockedUntil).getTime() > now) return false;
 
@@ -196,7 +273,7 @@ function block(name, untilMs, reason) {
 // ---------------------------------------------------------------- Auswahl
 
 function selectTask(agent) {
-  return selectPlannedTask(agent, state.tasks, config.agents, { inScope, isAvailable, busyAgents: new Set(activeRuns.keys()), stealWhenBusy: config.scheduling?.stealWhenBusy !== false, softDomains: config.scheduling?.softDomains || [], phaseTestsLockDomains: config.scheduling?.phaseTestsLockDomains !== false });
+  return selectPlannedTask(agent, state.tasks, Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])), { inScope, isAvailable, busyAgents: new Set(activeRuns.keys()), stealWhenBusy: config.scheduling?.stealWhenBusy !== false, softDomains: config.scheduling?.softDomains || [], phaseTestsLockDomains: config.scheduling?.phaseTestsLockDomains !== false });
 }
 
 // ---------------------------------------------------------------- Ausführung
@@ -205,6 +282,7 @@ const activeRuns = new Map();
 let wake = () => {};
 
 async function startTask(agent, task) {
+  delete task.resumeOnImport;
   const wt = git.ensureWorktree(agent);
   const gitStarted = performance.now();
   log(`${task.id}: Git-Vorbereitung für ${agent} (inkl. Fetch) …`);
@@ -251,6 +329,7 @@ async function startTask(agent, task) {
   log(`${task.id} → ${agent} (${resume ? 'resume' : takeover ? 'Übernahme' : 'neu'})`);
 
   const run = new AgentRun({
+    pushSteps: config.pushSteps,
     name: agent,
     agentCfg: agentCfgFor(agent),
     cwd: wt,
@@ -389,8 +468,19 @@ async function finishTask(agent, task, wt, outcome) {
     task.status = 'interrupted';
     addNote(task, `Timeout nach ${config.maxRunMinutes} min bei ${agent}`);
   } else if (outcome.completed && result?.status === 'done') {
-    const failed = (result.tests || []).filter((t) => t.result === 'fail');
+    const failedAll = (result.tests || []).filter((t) => t.result === 'fail');
+    const foreignFailed = failedAll.filter((t) => t.scope === 'foreign'); // nachweislich fachfremd: blockiert nicht
+    const failed = failedAll.filter((t) => t.scope !== 'foreign');
     release('Abschluss');
+    if (foreignFailed.length && !failed.length) {
+      addNote(task, `${foreignFailed.length} fachfremde rote(r) Test(s) außerhalb des Arbeitsbereichs, nicht blockierend: ${foreignFailed.map((t) => `${t.component}: ${t.note || t.criterion}`).join(' | ').slice(0, 600)}`);
+      state.questions.push({
+        id: `Q${state.nextQuestion++}`, taskId: task.id, agent: ORCHESTRATOR_AGENT, at: nowIso(), blocking: false, answer: null,
+        question: `${task.id}: ${foreignFailed.length} fachfremde rote Tests gemeldet. Folgeaufgabe anlegen?`,
+        context: foreignFailed.map((t) => `${t.component}: ${t.note || t.criterion}`).join(' | ').slice(0, 1500),
+        assumption: 'Aufgabe wurde trotzdem abgeschlossen; die roten Tests liegen außerhalb ihres Bereichs.',
+      });
+    }
     if (failed.length) {
       retryOrFail(task, `Als done gemeldet, aber ${failed.length} Test(s) rot: ${failed[0].criterion}`);
     } else {
@@ -408,6 +498,11 @@ async function finishTask(agent, task, wt, outcome) {
           result.summary || '',
           tests.length ? t('jira.comment.tests', { passed, total: tests.length }) : '',
         ].filter(Boolean).join('\n\n') });
+      } else if (merge.kind === 'diverged' || merge.kind === 'push') {
+        // Kein Konflikt des Tasks: ein erneuter Agentenlauf würde daran nichts ändern.
+        task.status = 'needs-human';
+        task.notes = [...(task.notes || []), `Merge nach ${config.integrationBranch} nicht möglich: ${merge.detail}`];
+        addNote(task, `Merge nach ${config.integrationBranch} nicht möglich (${merge.kind === 'push' ? 'Push abgelehnt' : 'Branch divergiert'}). Nach Klärung: ${brand.cli} retry ${task.id}`);
       } else {
         task.mergeConflicts = (task.mergeConflicts || 0) + 1;
         task.notes = [...(task.notes || []), `Merge-Konflikt mit ${config.integrationBranch}: zuerst "git merge ${config.integrationBranch}" im Task-Branch ausführen, Konflikte lösen, Tests erneut prüfen.`];
@@ -463,6 +558,18 @@ function retryOrFail(task, reason) {
 
 const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 const budgetStops = new Map(); // Aufgaben-ID -> 'review' | 'exceeded': Agent wird wegen des Budgets beendet
+// Tickets, die (auch indirekt) von dieser Aufgabe abhängen: wichtig für die Entscheidung über Zusatzbudget.
+function dependentsOf(task) {
+  const out = new Set();
+  const queue = [task.id];
+  while (queue.length) {
+    const id = queue.shift();
+    for (const t of state.tasks) {
+      if (!t.archivedAt && (t.dependsOn || []).includes(id) && !out.has(t.id)) { out.add(t.id); queue.push(t.id); }
+    }
+  }
+  return [...out];
+}
 const usedTokens = (task) => taskUsage(logDir, task.id, config.agents)?.total || 0;
 
 // Vor dem ersten Start einmal festlegen: Schätzung aus dem gleitenden Durchschnitt der letzten fertigen Aufgaben gleicher Größe.
@@ -472,7 +579,7 @@ function ensureBudget(task) {
   const { estimate, samples } = estimateTokens(state.tasks, (x) => x.tokensUsed ?? usedTokens(x), task.size, opts);
   task.budget = budgetFor(estimate, samples, opts);
   addNote(task, estimate
-    ? `Token-Budget: Schätzung ${fmtTokens(estimate)} (Mittel von ${samples} Aufgaben Größe ${task.size || '-'}), harte Grenze ${fmtTokens(task.budget.hardLimit)}`
+    ? `Token-Budget: Schätzung ${fmtTokens(task.budget.estimate)} (Mittel ${fmtTokens(estimate)} × ${opts.estimateFactor} von ${samples} Aufgaben Größe ${task.size || '-'}), harte Grenze ${fmtTokens(task.budget.hardLimit)}`
     : `Token-Budget: keine Grenze (nur ${samples} fertige Aufgaben Größe ${task.size || '-'}, mindestens ${opts.minSamples} nötig)`);
 }
 
@@ -494,7 +601,7 @@ function budgetQuestion(task, used, why) {
   state.questions.push({
     id: `Q${state.nextQuestion++}`, taskId: task.id, agent: ORCHESTRATOR_AGENT, at: nowIso(), blocking: true, answer: null, budget: true,
     question: `${task.id}: Token-Budget erreicht (verbraucht ${fmtTokens(used)}, Schätzung ${fmtTokens(task.budget.estimate)}, harte Grenze ${fmtTokens(task.budget.hardLimit)}). Wie weiter?`,
-    context: why,
+    context: `${why}${dependentsOf(task).length ? ` Abhängige Tickets: ${dependentsOf(task).join(', ')}.` : ' Keine abhängigen Tickets.'}`,
     assumption: 'Aufgabe ruht, Arbeit ist auf dem Branch gesichert. Eine Antwort setzt sie mit einem Zusatzbudget von der Hälfte der Schätzung fort; "stop" oder "clean" beendet sie.',
   });
   task.status = 'needs-human';
@@ -504,25 +611,30 @@ function budgetQuestion(task, used, why) {
 // Nach dem Beenden: Stand prüfen. Nur bei eindeutigem Signal (Abschluss mit höchstens ~10 % der Schätzung als Aufschlag) weiterlaufen lassen.
 async function reviewBudgetStop(task, agent, kind) {
   const used = usedTokens(task);
-  if (kind === 'exceeded') { task.budgetReview = false; budgetQuestion(task, used, 'Auch die äußerste Grenze (nach positiver Prüfung) ist erreicht.'); return; }
+  if (kind === 'exceeded') { task.budgetReview = false; budgetQuestion(task, used, 'Auch das erhöhte Budget ist aufgebraucht; Aufgabe gestoppt (Neuschnitt in kleinere Tickets empfohlen).'); return; }
   const wt = git.worktreePath(agent);
   const handoffFile = path.join(wt, '.handoff', `${task.id}.md`);
   const handoff = fs.existsSync(handoffFile) ? summarizeHandoff(fs.readFileSync(handoffFile, 'utf8').split(/\r?\n/)) : '';
   const diffStat = (git.git(repoRoot, ['diff', '--stat', `${config.integrationBranch}...${task.branch}`], { check: false }).stdout || '').trim().split('\n').slice(-25).join('\n');
-  const reviewer = config.agents.claude ? 'claude' : agent;
+  // Gegen-Agent entscheidet: Codex-Aufgabe → Claude, Claude-Aufgabe → Codex; fehlt dieser, nimmt Claude bzw. der eigene Agent.
+  const otherKind = agentCfgFor(agent).kind === 'codex' ? 'claude' : 'codex';
+  const reviewer = Object.keys(config.agents).find((n) => config.agents[n].kind === otherKind && isAvailable(n))
+    || (config.agents.claude ? 'claude' : agent);
   const logFile = path.join(runtimeDir, 'logs', `${task.id}-${reviewer}-${Date.now()}.jsonl`);
   let verdict = { finishable: false, reason: 'Prüfung nicht möglich.' };
   try {
     const run = new AgentRun({
+    pushSteps: config.pushSteps,
       name: reviewer, agentCfg: agentCfgFor(reviewer), cwd: wt, logFile, maxRunMinutes: 5,
-      prompt: reviewPrompt({ task, used, budget: task.budget, handoff, diffStat }),
+      prompt: reviewPrompt({ task, used, budget: task.budget, handoff, diffStat, dependents: dependentsOf(task) }),
       extraArgs: reviewer === 'claude' ? ['--model', budgetOptions().reviewerModel, '--max-turns', '1'] : [],
     });
     const outcome = await run.start();
     if (outcome.completed) {
-      const text = fs.readFileSync(logFile, 'utf8').split('\n')
-        .map((l) => { try { return JSON.parse(l); } catch { return null; } })
-        .filter((e) => e?.type === 'result').map((e) => e.result).pop();
+      const events = fs.readFileSync(logFile, 'utf8').split('\n')
+        .map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+      const text = events.filter((e) => e.type === 'result').map((e) => e.result).pop() // Claude
+        || events.filter((e) => e.item?.type === 'agent_message').map((e) => e.item.text).pop(); // Codex
       verdict = parseVerdict(text);
     } else {
       verdict.reason = `Prüfung fehlgeschlagen: ${outcome.error || 'ohne Ergebnis'}`.slice(0, 200);
@@ -535,10 +647,10 @@ async function reviewBudgetStop(task, agent, kind) {
   if (verdict.finishable) {
     task.budget.extended = true;
     task.status = 'interrupted';
-    addNote(task, `Token-Budget: Prüfung sieht ein eindeutiges Abschlusssignal (${verdict.reason}); letzte Verlängerung bis ${fmtTokens(task.budget.graceLimit)}.`);
-    task.notes = [...(task.notes || []), `Dein Token-Budget ist fast verbraucht (${fmtTokens(used)} von ${fmtTokens(task.budget.hardLimit)}). Du darfst nur noch abschließen: keine neuen Teilziele, nur Schlussprüfung, ${brand.cli} step DONE und result.json. Die äußerste Grenze liegt bei ${fmtTokens(task.budget.graceLimit)}.`];
+    addNote(task, `Token-Budget: Gegen-Agent ${reviewer} entscheidet: weiterarbeiten (${verdict.reason}); erhöhtes Budget bis ${fmtTokens(task.budget.graceLimit)}.`);
+    task.notes = [...(task.notes || []), `Dein Token-Budget war erreicht (${fmtTokens(used)}); ein Gegen-Agent hat es auf ${fmtTokens(task.budget.graceLimit)} erhöht, weil der Stand erfolgversprechend ist. Keine neuen Teilziele, nur das Nötige zum Abschluss, dann ${brand.cli} step DONE und result.json. Ist auch dieses Budget aufgebraucht, wird die Aufgabe gestoppt.`];
   } else {
-    budgetQuestion(task, used, `Kein eindeutiges Abschlusssignal: ${verdict.reason}`);
+    budgetQuestion(task, used, `Gegen-Agent ${reviewer} entscheidet: nicht erfolgversprechend (${verdict.reason})`);
   }
 }
 
@@ -564,6 +676,7 @@ function refreshArchive() {
 // Wenn alle Umsetzungsaufgaben eines Epics fertig sind, folgt der gebündelte
 // Playwright-/Container-Test als eigene Aufgabe.
 function ensurePhaseTests() {
+  if (!phaseTestsEnabled(config)) return; // ohne Docker nicht einplanen: die Aufgaben würden nur scheitern
   for (const phaseTest of planPhaseTests(state.tasks, { skipEpics: config.phaseTests?.skipEpics, runtimeDomains: config.phaseTests?.runtimeDomains, doneStatus: DONE })) {
     state.tasks.push(phaseTest);
     log(`Phasentest ${phaseTest.id} eingeplant`);
@@ -588,18 +701,25 @@ function runnerAlive() {
 // Läuft ardai, gehen alle steuernden Befehle (answer, retry, stop, clean, work)
 // über eine Inbox-Datei an den laufenden Prozess – sonst würde der die Änderung
 // beim nächsten Speichern überschreiben. Ohne laufenden Prozess wirken sie direkt.
-async function processInbox() {
+// Reine Einstellungen ohne Wartezeit: werden auch dann sofort übernommen, wenn der Takt gerade lange beschäftigt ist
+// (z. B. beim Vorbereiten einer Aufgabe: Git-Fetch, Code-Graph). Sonst springen Schalter und Schieberegler in der Oberfläche zurück.
+const INSTANT_COMMANDS = new Set(['weekly-limit', 'overage', 'agent-enabled']);
+
+async function processInbox({ only = null } = {}) {
   if (!fs.existsSync(inboxFile)) return;
-  const work = `${inboxFile}.${process.pid}`;
+  const work = `${inboxFile}.${process.pid}${only ? '.instant' : ''}`;
   try { fs.renameSync(inboxFile, work); } catch { return; }
+  const rest = [];
   for (const line of fs.readFileSync(work, 'utf8').split('\n').filter(Boolean)) {
     try {
       const { cmd, args } = JSON.parse(line);
+      if (only && !only.has(cmd)) { rest.push(line); continue; }
       log(await applyCommand(cmd, args));
     } catch (err) {
       log('Inbox:', err.message);
     }
   }
+  if (rest.length) fs.appendFileSync(inboxFile, `${rest.join('\n')}\n`); // der Takt arbeitet den Rest in seiner Reihenfolge ab
   fs.rmSync(work, { force: true });
   save();
 }
@@ -618,6 +738,15 @@ let shutdownRequested = false;      // "alles stoppen": danach beendet sich arda
 let reloadRequested = false;
 
 async function applyCommand(cmd, args = []) {
+  if (cmd === 'usage-reset') {
+    const family = args[0];
+    if (!Object.values(config.agents).some((a) => a.kind === family)) throw new Error('Unbekannte Agentenfamilie.');
+    const fresh = await reportStatistics.fresh();
+    if (fresh.error) throw new Error('Verbrauchsdaten derzeit nicht verfügbar.');
+    resetUsage(historyFile, family);
+    await reportStatistics.fresh();
+    return `${family}: Tokenanzeige zurückgesetzt.`;
+  }
   if (cmd === 'reload') {
     reloadRequested = true;
     wake();
@@ -630,6 +759,41 @@ async function applyCommand(cmd, args = []) {
     if (note !== undefined) (task.notes ||= []).push(note);
     addNote(task, note ?? 'Task patched / Aufgabe korrigiert');
     return `${task.id}: patched / korrigiert`;
+  }
+  if (cmd === 'merge-main') {
+    const result = git.mergeMain();
+    state.mainMerge = { at: nowIso(), ...result };
+    mainAheadCache = null; // nächster Vergleich holt den neuen Stand
+    if (result.ok) return result.detail;
+    if (result.kind === 'conflict') return `Konflikt beim Merge von main: ${(result.files || []).join(', ')} – nichts wurde verändert. Konflikte in einem eigenen Branch lösen und per PR/Merge in ${config.baseBranch} bzw. ${config.integrationBranch} bringen.`;
+    return `Merge von main nicht möglich: ${result.detail}`;
+  }
+  if (cmd === 'transfer-schedule') {
+    const plan = scheduleTransfer(state, { to: args[0] });
+    if (isRunner) wake();
+    else if (!running().length) await performTransfer(); // kein Runner, nichts läuft: gleich übertragen
+    return state.transfer ? `Übergabe an ${plan.to} geplant: ${running().length ? 'sobald die laufenden Aufgaben fertig sind' : 'beim nächsten Takt'}; bis dahin startet nichts Neues.` : `Übergabe an ${plan.to} erledigt.`;
+  }
+  if (cmd === 'transfer-gate') {
+    scheduleTransfer(state, { to: args[0], via: 'pull' });
+    return `${args[0]} holt Aufgaben ab: hier wird nichts Neues mehr gestartet.`;
+  }
+  if (cmd === 'stop-for-handover') {
+    for (const id of args[0]) { const task = taskById(id); if (task) { task.resumeOnImport = true; stopCommand(id); } }
+    return `Zur Übergabe beendet: ${args[0].join(', ')}`;
+  }
+  if (cmd === 'transfer-cancel') {
+    const plan = cancelTransfer(state);
+    return plan ? `Übergabe an ${plan.to} abgebrochen; diese Instanz arbeitet normal weiter.` : 'Keine Übergabe geplant.';
+  }
+  if (cmd === 'state-import') {
+    const { report } = mergeBundle(state, [], args[0], { apply: true });
+    return `Zustand übernommen.
+${formatReport(report)}`;
+  }
+  if (cmd === 'state-release') {
+    const { released, skipped } = releaseTasks(state, args[0], { to: args[1] });
+    return `Übergeben (hier gesperrt): ${released.join(', ') || '–'}${skipped.length ? `; übersprungen: ${skipped.map((x) => `${x.id} (${x.reason})`).join(', ')}` : ''}`;
   }
   if (cmd === 'import') { await importTasks(args[0]); return 'Import complete / Import abgeschlossen'; }
   if (cmd === 'init') { cmdInit(); return 'Init complete'; }
@@ -697,6 +861,22 @@ async function applyCommand(cmd, args = []) {
     if (wasStopped) queueSourceAction(task, 'resumed');
     scope?.add(task.id);
     return t('retry.done', { task: task.id });
+  }
+  if (cmd === 'agent-enabled') {
+    const [name, value] = args;
+    if (!Object.hasOwn(config.agents, name)) throw new Error(`Unbekannter Agent ${name}`);
+    if (typeof value !== 'boolean' && !['on', 'off'].includes(value)) throw new Error('Agent: on oder off angeben.');
+    state.agents[name].enabled = value === true || value === 'on';
+    return t('agent.set', { agent: name, state: t(state.agents[name].enabled ? 'ui.on' : 'ui.off') });
+  }
+  if (cmd === 'weekly-limit') {
+    const [family, value] = args;
+    if (!Object.values(config.agents).some((a) => a.kind === family)) throw new Error('Unbekannte Agentenfamilie.');
+    const percent = Number(value);
+    if (!Number.isInteger(percent) || percent < 1 || percent > 100) throw new Error('Wochenlimit: ganze Zahl von 1 bis 100 angeben (100 = kein Limit).');
+    state.weeklyLimit ||= {};
+    if (percent === 100) delete state.weeklyLimit[family]; else state.weeklyLimit[family] = percent;
+    return percent === 100 ? `Wochenlimit für ${family} aufgehoben.` : `Wochenlimit für ${family}: ${percent} %.`;
   }
   if (cmd === 'overage') {
     const [name, value] = args;
@@ -890,7 +1070,7 @@ function normalizeSource(src = {}) {
   if (bad.length) throw new Error(`Ungültige Ticket-Keys: ${bad.join(', ')}`);
   return { keys: jql ? [] : keys, jql, file: null, force: Boolean(src.force) };
 }
-const describeSource = (s) => (s.jql ? `JQL "${s.jql}"` : s.keys.join(', '));
+const describeSource = (s) => (s.jql ? `JQL "${s.jql}"` : s.file ? path.basename(s.file) : s.keys.join(', '));
 
 async function workCommand(src) {
   const source = src.file ? src : normalizeSource(src);
@@ -954,7 +1134,7 @@ const sourceQueue = new SourceActionQueue({
   canRun: () => (isRunner || (!runnerAlive() && Date.now() - runnerSpawnedAt >= 20_000))
     && (flushing > 0 ? Date.now() < sourceFlushDeadline : (!reloadRequested && !shutdownRequested))
     && (!state.sourceRetryAt || new Date(state.sourceRetryAt).getTime() <= Date.now())
-    && (jiraRest() || Object.keys(config.agents).some((name) => config.agents[name].enabled && isAvailable(name))),
+    && (jiraRest() || Object.keys(config.agents).some((name) => isAvailable(name))),
   onError: (error) => log('Ticket-Aktualisierung:', error.message),
   onSettled: () => wake(),
 });
@@ -970,7 +1150,7 @@ async function processSourceActions() {
 
 async function executeSourceAction(next) {
   const rest = jiraRest();
-  const agent = rest ? null : Object.keys(config.agents).find((n) => config.agents[n].enabled && isAvailable(n));
+  const agent = rest ? null : Object.keys(config.agents).find((n) => isAvailable(n));
   if (!rest && !agent) return false;
   next.sending = true;
   const { id, taskId, type } = next;
@@ -1073,6 +1253,7 @@ async function importTasks({ keys = [], jql = null, file = null, force = false }
     const out = path.join(runtimeDir, `import-${Date.now()}.json`);
     log(`Import über ${agent}: ${jql ? `JQL "${jql}"` : keys.join(', ')}`);
     const run = new AgentRun({
+    pushSteps: config.pushSteps,
       name: agent, agentCfg: agentCfgFor(agent), cwd: repoRoot, prompt: importPrompt({ keys, jql }, out, config),
       logFile: path.join(runtimeDir, 'logs', `import-${agent}-${Date.now()}.jsonl`), maxRunMinutes: 30,
       extraArgs: config.agents[agent].bySize?.M?.args || [], // Standard-Werkzeugliste ohne Unter-Agents
@@ -1165,7 +1346,7 @@ async function cmdRun(args, { source = null } = {}) {
   }
   for (const a of Object.values(state.agents)) Object.assign(a, { runningTask: null, pid: null });
   git.ensureIntegrationBranch();
-  for (const [name, cfg] of Object.entries(config.agents)) if (cfg.enabled) git.ensureWorktree(name);
+  for (const [name, cfg] of Object.entries(config.agents)) if (agentEnabled(config.agents, state, name)) git.ensureWorktree(name);
   log(`Start: Worktrees nach ${((performance.now() - startupStarted) / 1000).toFixed(1)} s bereit. Statusdaten auswerten …`);
   const reportStarted = performance.now();
   save();
@@ -1199,7 +1380,11 @@ async function cmdRun(args, { source = null } = {}) {
   log(`Orchestrator gestartet. Live-Bericht: ${link(reportFile)} · Startdauer ${((performance.now() - startupStarted) / 1000).toFixed(1)} s`);
 
   // Steuerbefehle (CLI/Web) sofort aufgreifen statt erst beim nächsten Takt.
-  setInterval(() => { if (fs.existsSync(inboxFile)) wake(); }, 1000).unref();
+  setInterval(() => {
+    if (!fs.existsSync(inboxFile)) return;
+    wake();
+    processInbox({ only: INSTANT_COMMANDS }).catch((err) => log('Inbox:', err.message));
+  }, 1000).unref();
 
   const exitWhenIdle = args.includes('--exit-when-idle');
   let lastWaitingLog = 0;
@@ -1209,7 +1394,8 @@ async function cmdRun(args, { source = null } = {}) {
     if (shutdownRequested) reloadRequested = false;
     if (reloadRequested) {
       // Drain current work; no new agents, imports or source actions until handoff.
-      if (!activeRuns.size && !sourceQueue.size && !flushing) {
+      // Auch Refinement-Agenten (Chat, Entwurf, Verfeinerung, Review) laufen in diesem Prozess und gingen sonst verloren.
+      if (!activeRuns.size && !sourceQueue.size && !flushing && !activeJobCount()) {
         try {
           save();
           const restart = await prepareUiReload({ runner: true, source, scope: scope ? [...scope] : null });
@@ -1227,6 +1413,7 @@ async function cmdRun(args, { source = null } = {}) {
       continue;
     }
     processSourceActions().catch((err) => log('Ticket-Aktualisierung:', err.message)); // läuft nebenher
+    followTick().catch((err) => log('Übernahme:', err.message)); // fortlaufende Übernahme, falls aktiv
 
     if (shutdownRequested) {
       if (activeRuns.size === 0) {
@@ -1243,10 +1430,15 @@ async function cmdRun(args, { source = null } = {}) {
       refreshArchive();
       checkpointRunning();
       enforceBudgets();
-      for (const agent of Object.keys(config.agents)) {
-        if (activeRuns.has(agent) || !isAvailable(agent)) continue;
-        const task = selectTask(agent);
-        if (task) await startTask(agent, task);
+      // Geplante Übergabe: nichts Neues mehr starten, übertragen sobald kein Agent mehr läuft.
+      if (state.transfer) {
+        if (transferDue(state, { running: activeRuns.size })) await performTransfer();
+      } else {
+        for (const agent of Object.keys(config.agents)) {
+          if (activeRuns.has(agent) || !isAvailable(agent)) continue;
+          const task = selectTask(agent);
+          if (task) await startTask(agent, task);
+        }
       }
     }
     save();
@@ -1258,7 +1450,7 @@ async function cmdRun(args, { source = null } = {}) {
       await writeResultsSnapshot();
       finishOrStayIdle(`Auftrag beendet: ${mine.filter((x) => x.status === DONE).length} fertig und in ${config.integrationBranch}, ${mine.filter((x) => x.status === 'stopped').length} gestoppt.`);
     }
-    if (exitWhenIdle && activeRuns.size === 0 && !mine.some((x) => RUNNABLE.has(x.status))) {
+    if (exitWhenIdle && activeRuns.size === 0 && !state.transfer && !mine.some((x) => RUNNABLE.has(x.status))) {
       await flushSourceActions();
       log('Nichts mehr zu tun.');
       process.exit(0);
@@ -1319,7 +1511,6 @@ function uiHtml(token, fragmentOnly) {
   return buildReportHtml(state, { ...reportData(), activity: liveActivity(), ui: { t, token, lazy: true, runnerAlive: isRunner || Boolean(runnerAlive()), reloadRequested, instance: String(process.pid) }, fragmentOnly });
 }
 
-let uiPort = null;
 function prepareUiReload(context = {}) {
   fs.mkdirSync(runtimeDir, { recursive: true });
   return prepareReload({
@@ -1350,16 +1541,80 @@ function uiToken() {
 async function startUi({ open = false } = {}) {
   const uiSettings = uiEnvironment(config.ui);
   if (args.includes('--lan')) uiSettings.host = '0.0.0.0';
+  const uiTokenValue = uiToken();
+  log(envFileUsed ? `Einstellungen aus ${envFileUsed}` : 'Keine .ardai.env/.env gefunden: nur Umgebungsvariablen und Standardwerte.');
+  // Anmeldung nur bei konfiguriertem Admin-Passwort/OIDC; unvollständige Angaben brechen den Start ab.
+  const auth = createAuth({ env: process.env, key: crypto.createHmac('sha256', uiTokenValue).update('ardai-session-v1').digest(), log, brand, language: config.language });
+  if (auth) log(`Anmeldung aktiv: ${[auth.config.adminPassword && 'lokaler Admin', auth.oidc && `OIDC (${auth.config.oidc.issuer}, Gruppe ${auth.config.oidc.group})`].filter(Boolean).join(' + ')}`);
+  const mcp = createMcpServer();
+  if (mcp) log('MCP aktiv: POST /mcp (Bearer-Token ARDAI_API_TOKEN)');
   const ui = await startServer({
     ...uiSettings,
+    auth,
+    mcp,
     reportsDir: config.quality?.summaryFile ? path.dirname(path.resolve(repoRoot, config.quality.summaryFile)) : null,
     port: reloadContext?.configuredPort === uiSettings.port && reloadContext.port ? reloadContext.port : uiSettings.port,
-    token: uiToken(),
+    token: uiTokenValue,
     t,
     log,
     page: (token) => uiHtml(token, false),
+    instances: (token) => buildInstancesHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
+    requirements: (token) => buildRequirementsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
+    help: (token) => buildHelpHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     fragment: (token) => uiHtml(token, true),
+    getData: async (action, params) => {
+      if (action === 'usage') {
+        const fresh = await reportStatistics.fresh();
+        if (fresh.error) throw new Error('Verbrauchsdaten derzeit nicht verfügbar.');
+        return usageSeries(historyFile, params.get('range') || 'day');
+      }
+      if (action === 'drafts') return draftOverview();
+      if (action === 'instances') return instancesOverview({ refresh: params.get('refresh') === '1' });
+      return { id: projectIdentity(repoRoot), name: path.basename(repoRoot) };
+    },
     onAction: async (action, body) => {
+      if (action === 'draft') {
+        if (!Array.isArray(body.args) || body.args.some((a) => typeof a !== 'string')) throw new Error('args: Liste von Zeichenketten erwartet.');
+        return runDraft(body.args);
+      }
+      if (action === 'instance-probe') {
+        const result = await refreshProbe(instanceById(String(body.id)).url);
+        return { message: result.reachable ? `erreichbar: ${result.detail}` : `nicht erreichbar: ${result.detail}`, data: result };
+      }
+      if (action === 'instance-add') {
+        try { new URL(String(body.url)); } catch { throw new Error('Adresse ist keine gültige URL (z. B. https://host/ardai oder http://192.168.1.5:4711).'); }
+        // Verbindungstest: antwortet dort ardai? (Ohne Token genügt das.) Mit force trotzdem eintragen, z. B. für ein ausgeschaltetes Gerät.
+        if (body.force !== true) {
+          const probe = await probeInstance(String(body.url));
+          if (!probe.reachable) throw new Error(`Nicht erreichbar: ${probe.detail}.`);
+        }
+        changeInstances((list) => withInstance(list, body), `ardai: Instanz ${String(body.name).slice(0, 80)} eintragen`);
+        return `Instanz eingetragen und nach ${config.remote}/${instancesBranch()} gepusht.`;
+      }
+      if (action === 'instance-remove') {
+        changeInstances((list) => withoutInstance(list, String(body.id)), `ardai: Instanz ${String(body.id).slice(0, 40)} entfernen`);
+        return `Instanz entfernt und nach ${config.remote}/${instancesBranch()} gepusht.`;
+      }
+      if (action === 'transfer-peek') return { message: 'ok', data: await peekRemote(String(body.from)) };
+      if (action === 'pull-cancel') return cancelFollow();
+      if (action === 'instance-token') { setPeerToken(peerTokensFile(), instanceById(String(body.id)).url, body.token); return 'Token gespeichert.'; }
+      if (action === 'transfer-schedule') {
+        const peer = instanceById(String(body.to));
+        if (!peerToken(peerTokensFile(), peer.url)) throw new Error(`Für ${peer.name} ist noch kein Token hinterlegt.`);
+        return sendOrApply('transfer-schedule', [peer.id]);
+      }
+      if (action === 'transfer-cancel') return sendOrApply('transfer-cancel', []);
+      if (action === 'transfer-pull') {
+        const mode = ['now', 'stop', 'follow'].includes(body.mode) ? body.mode : 'now';
+        const result = await pullFrom(String(body.from), { mode });
+        if (result.follow) return result.summary;
+        return `Übernommen:
+${result.summary}${result.remoteReleased.length ? `
+Gegenstelle gesperrt: ${result.remoteReleased.join(', ')}` : ''}`;
+      }
+      if (action === 'project-open') {
+        return { message: 'Projekt wird geöffnet.', url: await openProject(body.id, { host: uiSettings.host }) };
+      }
       if (reloadRequested && action === 'reload') throw new Error(t('reload.waiting'));
       if (action === 'reload') {
         if (isRunner) {
@@ -1369,6 +1624,7 @@ async function startUi({ open = false } = {}) {
             wake();
           } };
         }
+        if (activeJobCount()) throw new Error(`Ein Agent arbeitet gerade an einem Entwurf (${activeJobCount()} Auftrag/Aufträge). Neu laden, sobald er fertig ist.`);
         reloadRequested = true;
         try {
           const restart = await prepareUiReload();
@@ -1376,13 +1632,18 @@ async function startUi({ open = false } = {}) {
           return { message: t('reload.waiting'), afterResponse: restart, onCancel: () => { restart.cancel(); reloadRequested = false; } };
         } catch (err) { reloadRequested = false; throw err; }
       }
-      const args = action === 'answer' ? [body.id, body.text] : action === 'work' ? [body] : action === 'overage' ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
+      const args = action === 'answer' ? [body.id, body.text] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
+      if (action === 'usage-reset' && !Object.values(config.agents).some((a) => a.kind === body.family)) throw new Error('Unbekannte Agentenfamilie.');
+      if (action === 'agent-enabled' && (!Object.hasOwn(config.agents, body.agent) || typeof body.enabled !== 'boolean')) throw new Error('Ungültiger Agent oder Schalterzustand.');
       if (action === 'archive' && (!Array.isArray(args) || !args.length || args.some((id) => typeof id !== 'string' || !id.trim()))) throw new Error('Mindestens eine Aufgaben-ID angeben.');
       if (action === 'clean' && body.confirm !== body.task) throw new Error('Bestätigung fehlt.');
       if (isRunner || runnerAlive()) {
         if (action === 'work') normalizeSource(body); // Eingabe gleich prüfen, Fehler sofort zurückmelden
         fs.appendFileSync(inboxFile, JSON.stringify({ cmd: action, args }) + '\n');
-        if (isRunner) wake();
+        if (isRunner) {
+          wake();
+          if (INSTANT_COMMANDS.has(action)) await processInbox({ only: INSTANT_COMMANDS }); // gleich wirksam, die Seite lädt danach den neuen Stand
+        }
         return action === 'stop' ? t('stop.requested', { tasks: body.task || '*' }) : t('ui.accepted', { action });
       }
       reloadState();
@@ -1391,6 +1652,9 @@ async function startUi({ open = false } = {}) {
     },
   });
   uiPort = ui.port;
+  setInterval(() => { followTick().catch((err) => log('Übernahme:', err.message)); }, FOLLOW_POLL_MS).unref();
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  writeJsonAtomic(path.join(runtimeDir, 'ui-endpoint.json'), { projectId: project.projectId, pid: process.pid, url: ui.url }, { mode: 0o600 });
   log(t('serve.url', { url: ui.url }));
   for (const url of ui.lanUrls) log(`LAN / VPN: ${url}`);
   if (open) openBrowser(ui.url, { onError: (error) => log('Browser:', error.message, ui.url) });
@@ -1403,6 +1667,258 @@ async function cmdServe(args) {
   await startUi({ open: !args.includes('--no-open') });
   log('Strg+C beendet die Web-Oberfläche.');
   await new Promise(() => {}); // läuft, bis der Prozess beendet wird
+}
+
+// ---------------------------------------------------------------- Anforderungserfassung (Ticket-Entwürfe)
+// Entwürfe liegen in eigenen Dateien, unabhängig vom Runner-State. Aufgaben werden frisch von der
+// Platte gelesen, damit Konfliktprüfung und Agentenkontext aktuelle Domänen sehen.
+
+const draftsPath = () => draftsDir(runtimeDir);
+const currentTasks = () => (isRunner ? state : loadState(stateFile)).tasks;
+const softDomains = () => config.scheduling?.softDomains || [];
+
+// Wegwerf-Arbeitsbereich für die Refinement-Agenten: detached Worktree auf dem Integrationsstand.
+// Er gehört nur dieser Funktion und wird vor jedem Lauf zurückgesetzt – Änderungen der Agenten gehen verloren.
+function refineWorkspace() {
+  const ref = [config.integrationBranch, config.baseBranch].find((r) => git.branchExists(`refs/heads/${r}`)) || 'HEAD';
+  const wt = git.worktreePath('refine');
+  if (!fs.existsSync(path.join(wt, '.git'))) {
+    fs.mkdirSync(git.worktreeRoot, { recursive: true });
+    git.git(repoRoot, ['worktree', 'add', '--detach', wt, ref]);
+  } else {
+    git.git(wt, ['checkout', '--detach', '--force', ref]);
+    git.git(wt, ['clean', '-fdq']);
+  }
+  return wt;
+}
+
+function listBranches() {
+  const r = git.git(repoRoot, ['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes'], { check: false });
+  return r.code === 0 ? r.stdout.split(/\r?\n/).filter((b) => b && !b.endsWith('/HEAD')).slice(0, 80) : [];
+}
+
+// Wählt einen Agenten der Familie, ohne den State zu verändern (er gehört ggf. dem Runner).
+function refineAgentName(family) {
+  const fresh = isRunner ? state : loadState(stateFile);
+  const now = Date.now();
+  return Object.keys(config.agents).find((name) => {
+    const blocked = fresh.agents?.[name]?.blockedUntil;
+    return config.agents[name].kind === family && agentEnabled(config.agents, fresh, name) && !(blocked && new Date(blocked).getTime() > now);
+  });
+}
+
+async function runRefineAgent({ family, prompt, label }) {
+  const name = refineAgentName(family);
+  if (!name) return { ok: false, error: `Kein verfügbarer ${family}-Agent (deaktiviert oder Kontingent erschöpft).` };
+  const run = new AgentRun({
+    name, agentCfg: agentCfgFor(name), cwd: refineWorkspace(), prompt, pushSteps: false, maxRunMinutes: 15,
+    logFile: path.join(logDir, `refine-${name}-${label}-${Date.now()}.jsonl`),
+    extraArgs: config.agents[name].bySize?.M?.args || [],
+  });
+  const outcome = await run.start();
+  if (outcome.outage) return { ok: false, error: `${name}: Kontingent erschöpft${outcome.resetsAt ? ` bis ${new Date(outcome.resetsAt).toLocaleString('de-DE')}` : ''}.` };
+  // Das Ergebnis liest der Aufrufer aus der Datei; fehlt sie, wird der Agentenfehler sichtbar.
+  return { ok: true, error: outcome.error };
+}
+
+function refineDeps() {
+  const hints = Object.entries(config.agents).filter(([, a]) => a.preferredDomains?.length).map(([n, a]) => `- ${n}: bevorzugt ${a.preferredDomains.join(', ')}`).join('\n');
+  return { dir: draftsPath(), tasks: currentTasks, branches: listBranches, contextDocs: config.contextDocs || [], agentHints: hints, runAgent: runRefineAgent };
+}
+
+// Aufgabendatei an einen laufenden Runner geben oder einen starten (wie `work --file`).
+async function queueFile(file) {
+  const job = { keys: [], jql: null, file, force: false };
+  if (isRunner || runnerAlive()) {
+    fs.appendFileSync(inboxFile, JSON.stringify({ cmd: 'work', args: [job] }) + '\n');
+    if (isRunner) wake();
+    return t('work.queued', { source: path.basename(file) });
+  }
+  return workCommand(job);
+}
+
+function handoverDeps() {
+  const auth = config.source ? loadJiraAuth({ config, repoRoot }) : null;
+  const src = config.source || {};
+  return {
+    dir: draftsPath(), handoverDir: path.join(runtimeDir, 'handover'), queueFile, keyRe: KEY_RE,
+    jira: auth ? new JiraClient({ ...auth, timeoutMs: (src.requestTimeoutSeconds || 45) * 1000 }) : null,
+    jiraCfg: { projectKey: src.projectKey, storyType: src.storyType, subtaskType: src.subtaskType },
+  };
+}
+
+// Liste für die Oberfläche: Entwürfe samt Lücken, Sofortfreigabe-Eignung und Auftragsstatus.
+function draftOverview() {
+  recoverOrphanedJobs(draftsPath());
+  const tasks = currentTasks();
+  return loadDrafts(draftsPath()).map((d) => ({ ...d, gaps: refinementGaps(d), fit: immediateEligibility(d, tasks, { softDomains: softDomains() }), jobActive: jobActive(d) }));
+}
+
+async function doHandover(ids, options) {
+  const result = await handover(ids, handoverDeps(), options);
+  return `${result.tasks.map((x) => `${x.draft} → ${x.task}${x.jira ? '' : ' (lokal, ohne Jira)'}`).join(', ')}: ${result.message}`;
+}
+
+// wait=true (CLI): Agentenaufträge abwarten und das Ergebnis ausgeben; sonst sofort zurückkehren (Web).
+async function runDraft(a, { wait = false } = {}) {
+  const [sub, ...rest] = a;
+  const dir = draftsPath();
+  recoverOrphanedJobs(dir); // unterbrochene Aufträge (Neustart) aufräumen, bevor etwas Neues beginnt
+  if (sub === 'chat' || sub === 'run') {
+    const kind = sub === 'chat' ? 'chat' : rest.shift();
+    const [id, ...text] = rest;
+    if (!id) throw new Error(`Aufruf: draft ${sub === 'chat' ? 'chat <ID> "<Nachricht>"' : 'run draft|refine|review|pipeline <ID>'}`);
+    const job = startJob(kind, id, refineDeps(), { message: text.join(' ') });
+    if (!wait) return kind === 'chat' ? 'Nachricht gesendet.' : 'Agent gestartet.';
+    await job.done;
+    const d = loadDraft(dir, id);
+    return `${d.chat.filter((m) => m.role !== 'user').slice(-3).map((m) => m.text).join('\n\n')}\n\n[${d.id}: ${d.status}]`;
+  }
+  if (sub === 'handover') {
+    const { positional, options } = parseDraftArgs(rest);
+    const ids = options.epic ? bundleFor(loadDrafts(dir), options.epic).map((d) => d.id) : positional;
+    if (!ids.length) throw new Error('Aufruf: draft handover <ID...> | --epic <Epic> [--local]');
+    return doHandover(ids, { local: Boolean(options.local) });
+  }
+  const out = draftCommand(a, { dir, tasks: currentTasks(), softDomains: softDomains() });
+  if (sub === 'release') {
+    const d = loadDraft(dir, a[1]);
+    if (d.status === 'ready' && d.release === 'immediate') {
+      try { return `${out}\n${await doHandover([d.id], { local: a.includes('--local') })}`; }
+      catch (error) { return `${out}\nÜbergabe fehlgeschlagen: ${error.message}\n("draft handover ${d.id}" wiederholt sie.)`; }
+    }
+  }
+  return out;
+}
+
+// Zustand für den MCP-Server (und andere Fernabfragen): frisch von der Platte, ohne den State zu verändern.
+// ---------------------------------------------------------------- Zustandsabgleich mit einer anderen Instanz
+const remoteUrlOfRepo = () => git.git(repoRoot, ['remote', 'get-url', config.remote], { check: false }).stdout || null;
+const freshState = () => (isRunner ? state : loadState(stateFile));
+
+// Zustandspaket der eigenen Seite. Vorher klärt die Quelle für jede offene Aufgabe, ob es einen Branch gibt, und schiebt
+// lokale Branches auf den Remote (ohne Force): so kommt die Arbeit an, und Aufgaben ganz ohne Branch (z. B. aus Jira als
+// "gestoppt" importiert) blockieren die Übernahme nicht.
+async function buildBundle({ partial = false, label = os.hostname() } = {}) {
+  const current = freshState();
+  await git.fetchAsync();
+  const branches = {};
+  for (const task of current.tasks) {
+    if (!task.branch || task.archivedAt || !LOCKABLE.has(task.status)) continue;
+    const local = git.branchExists(`refs/heads/${task.branch}`);
+    if (local) git.git(repoRoot, ['push', config.remote, `${task.branch}:${task.branch}`], { check: false });
+    branches[task.id] = local || git.branchExists(`refs/remotes/${config.remote}/${task.branch}`);
+  }
+  return exportBundle({ state: current, drafts: loadDrafts(draftsPath()), remoteUrl: remoteUrlOfRepo(), label, partial, branches });
+}
+const exportState = (options) => buildBundle(options);
+
+// Abholung durch eine andere Instanz: hier nichts Neues mehr starten (Sperre ohne eigenes Senden).
+async function pullBegin(requester) {
+  const fresh = freshState();
+  if (fresh.transfer) throw new Error(`Hier ist bereits eine Übergabe an ${fresh.transfer.to} aktiv.`);
+  await sendOrApply('transfer-gate', [requester]);
+  return { gated: true };
+}
+async function pullEnd() {
+  await sendOrApply('transfer-cancel', []);
+  return { gated: false };
+}
+
+// Alle laufenden Aufgaben beenden und warten (höchstens ~100 s), bis keine mehr läuft.
+async function stopRunning() {
+  const ids = freshState().tasks.filter((x) => x.status === 'running').map((x) => x.id);
+  if (!ids.length) return { stopped: [], stillRunning: [] };
+  await sendOrApply('stop-for-handover', [ids]);
+  const deadline = Date.now() + 100_000;
+  let left = ids;
+  while (left.length && Date.now() < deadline) {
+    await new Promise((resolve) => { setTimeout(resolve, 1000); });
+    left = freshState().tasks.filter((x) => ids.includes(x.id) && x.status === 'running').map((x) => x.id);
+  }
+  return { stopped: ids.filter((id) => !left.includes(id)), stillRunning: left };
+}
+
+async function importState(bundle, { dryRun = false } = {}) {
+  checkBundle(bundle);
+  const local = remoteUrlOfRepo();
+  if (!sameRepository(bundle.remoteUrl, local)) throw new Error(`Andere Repository-Gegenstelle: Paket kommt aus ${bundle.remoteUrl || '?'}, hier ist ${local || '?'} eingetragen.`);
+  const merged = mergeBundle(freshState(), loadDrafts(draftsPath()), bundle);
+  const { report } = merged;
+  await git.fetchAsync();
+  // Nur Aufgaben, für die die Quelle einen Branch meldet, müssen ihn hier nach dem Fetch auch haben.
+  const missing = bundle.tasks.filter((x) => report.imported.includes(x.id) && x.branch && x.hasBranch === true)
+    .filter((x) => !git.branchExists(`refs/remotes/${config.remote}/${x.branch}`) && !git.branchExists(`refs/heads/${x.branch}`)).map((x) => x.id);
+  const summary = formatReport(report) + (missing.length ? `
+Branch fehlt hier (Quelle muss ihn zuerst pushen): ${missing.join(', ')}` : '');
+  if (dryRun) return { dryRun: true, imported: report.imported, missingBranches: missing, summary };
+  if (missing.length) throw new Error(`${summary}
+Nichts übernommen.`);
+  for (const draft of merged.drafts) saveDraft(draftsPath(), draft);
+  const message = await sendOrApply('state-import', [bundle]);
+  if (config.autoStartRunner && !isRunner && !runnerAlive() && report.imported.length) spawnRunner();
+  return { dryRun: false, imported: report.imported, missingBranches: [], summary, message };
+}
+
+async function releaseState(ids, to) {
+  const preview = releaseTasks(structuredClone(freshState()), ids, { to });
+  if (preview.released.length) await sendOrApply('state-release', [ids, to]);
+  return preview;
+}
+
+function statusSummary() {
+  const fresh = isRunner ? state : loadState(stateFile);
+  const now = Date.now();
+  const ahead = mainAheadCache?.info;
+  return {
+    runner: isRunner || Boolean(runnerAlive()),
+    agents: Object.entries(fresh.agents || {}).map(([name, a]) => ({ name, runningTask: a.runningTask || null, blockedUntil: a.blockedUntil && new Date(a.blockedUntil).getTime() > now ? a.blockedUntil : null })),
+    tasks: fresh.tasks.filter((x) => !x.archivedAt).map((x) => ({ id: x.id, title: x.title, status: x.status, agent: x.assignedAgent || x.lastAgent || null, note: x.lastNote || null })),
+    openQuestions: (fresh.questions || []).filter((q) => q.blocking && !q.answer).map((q) => ({ id: q.id, task: q.taskId, question: q.question })),
+    mainAhead: ahead ? { base: ahead.base, count: ahead.count, commits: ahead.commits } : null,
+    lastMainMerge: fresh.mainMerge || null,
+  };
+}
+
+async function mcpMainAhead() {
+  await git.fetchAsync();
+  mainAheadCache = { at: Date.now(), info: git.mainAhead() };
+  const info = mainAheadCache.info;
+  if (!info) return 'Kein Vergleich möglich (Basis- oder Integrationsbranch fehlt).';
+  return info.count ? { ...info, hinweis: `main ist ${info.count} Commit(s) voraus. Merge bewusst auslösen (ardai_merge_main).` } : `${config.integrationBranch} enthält alle Commits aus ${info.base}.`;
+}
+
+// Protokoll der MCP-Zugriffe: eine Zeile im Log und eine JSON-Zeile in <runtimeDir>/mcp-access.log (überlebt Neustarts;
+// ab 5 MB wird die Datei auf .1 gedreht). Geloggt werden Anmeldungen, abgelehnte Versuche und Werkzeugaufrufe –
+// nur der Name des Werkzeugs, nie die Argumente.
+const mcpAccessLog = path.join(runtimeDir, 'mcp-access.log');
+function mcpAudit(entry) {
+  const where = `${entry.source}${entry.forwarded ? ` (X-Forwarded-For ungeprüft: ${entry.forwarded})` : ''}${entry.client ? `, ${entry.client}` : ''}`;
+  if (entry.event === 'login') log(`MCP-Anmeldung von ${where}`);
+  else if (entry.event === 'denied') log(`MCP-Anmeldung ABGELEHNT von ${where}: ${entry.reason}`);
+  else if (entry.event === 'call') log(`MCP ${entry.tool} ${entry.ok ? 'ok' : 'Fehler'} (${entry.source})`);
+  try {
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    if (fs.existsSync(mcpAccessLog) && fs.statSync(mcpAccessLog).size > 5_000_000) fs.renameSync(mcpAccessLog, `${mcpAccessLog}.1`);
+    fs.appendFileSync(mcpAccessLog, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  } catch (error) { log('MCP-Protokolldatei:', error.message); }
+}
+
+function createMcpServer() {
+  const token = process.env.ARDAI_API_TOKEN;
+  if (!token) return null;
+  let origin = null;
+  try { origin = process.env.ARDAI_PUBLIC_URL ? new URL(process.env.ARDAI_PUBLIC_URL).origin : null; } catch { /* durch createAuth gemeldet */ }
+  const api = { runDraft, overview: draftOverview, getDraft: (id) => loadDraft(draftsPath(), id), status: statusSummary, mainAhead: mcpMainAhead, exportState, importState, releaseState, pullBegin, pullEnd, stopRunning,
+    mergeMain: () => sendOrApply('merge-main', []), task: (cmd, a) => sendOrApply(cmd, a) };
+  return createMcp({ token, tools: buildTools(api), allowedOrigins: origin ? [origin] : [], log, audit: mcpAudit, serverInfo: { name: 'ardai', version: '1.0.0' },
+    instructions: 'ardai orchestriert Coding-Agenten (Claude, Codex) in eigenen Git-Branches und erfasst Anforderungen als Ticket-Entwürfe (Chat, Verfeinerung, Codex-Review, Freigabe, Übergabe an Jira). Werkzeuge mit Wirkung nach außen verlangen confirm=true erst nach ausdrücklicher Bestätigung des Menschen.' });
+}
+
+// ardai merge-main: main bewusst in den Integrationsbranch mergen (nie automatisch).
+async function cmdMergeMain() {
+  console.log(await sendOrApply('merge-main', []));
+  if (!runnerAlive() && state.mainMerge?.ok === false) process.exitCode = 1;
 }
 
 async function cmdStop([taskId]) {
@@ -1420,6 +1936,172 @@ async function cmdSync() {
   save();
   const left = state.sourceActions || [];
   console.log(left.length ? `Noch offen: ${left.map((a) => `${a.taskId} (${a.type}): ${a.lastError || ''}`).join('; ')}` : 'Alle gesendet.');
+}
+
+// ---------------------------------------------------------------- Geplante Übergabe an eine bekannte Instanz
+const instancesBranch = () => process.env.ARDAI_INSTANCES_BRANCH || config.baseBranch;
+const instancesCache = path.join(runtimeDir, 'instances.json');
+const instanceList = (refresh = false) => readInstances({ repoRoot, cacheFile: instancesCache, remote: config.remote, branch: instancesBranch(), refresh });
+const instanceById = (id) => instanceList().instances.find((x) => x.id === id) || (() => { throw new Error(`Unbekannte Instanz: ${id}`); })();
+const changeInstances = (change, message) => commitInstances({ repoRoot, cacheFile: instancesCache, remote: config.remote, branch: instancesBranch(), change, message });
+
+// Läuft im Runner (Takt) oder im Prozess, der den State besitzt. Fehler bleiben im Plan stehen und werden wiederholt.
+async function performTransfer() {
+  const plan = state.transfer;
+  try {
+    const peer = instanceById(plan.to);
+    const token = peerToken(peerTokensFile(), peer.url);
+    if (!token) throw new Error(`Für ${peer.name} ist kein Token hinterlegt.`);
+    const bundle = await buildBundle({ label: selfId() });
+    const result = await callRemote(peer.url, token, 'ardai_state_import', { bundle, confirm: true });
+    const { released, skipped } = releaseTasks(state, result.imported, { to: peer.name });
+    completeTransfer(state, { imported: result.imported, released });
+    log(`Übergabe an ${peer.name}: ${released.length} Aufgabe(n) gesperrt${skipped.length ? `, ${skipped.length} übersprungen` : ''}.`);
+  } catch (err) {
+    failTransfer(state, err.message);
+    log(`Übergabe an ${plan.to} fehlgeschlagen (nächster Versuch ${state.transfer.retryAt}):`, err.message);
+  }
+}
+
+// Holt von einer bekannten Instanz. mode: 'now' (nur wenn dort nichts läuft), 'stop' (dort alles beenden und
+// sofort übertragen) oder 'follow' (dort nichts Neues mehr starten, abgeschlossene Arbeit laufend übernehmen,
+// bis alles fertig ist; die abholende Seite fragt regelmäßig nach, die Gegenstelle muss nicht zurückrufen).
+const followFile = path.join(runtimeDir, 'pull-follow.json');
+const peerAccess = (id) => {
+  const peer = instanceById(id);
+  const token = peerToken(peerTokensFile(), peer.url);
+  if (!token) throw new Error(`Für ${peer.name} ist kein Token hinterlegt.`);
+  return { peer, call: (name, a, options) => callRemote(peer.url, token, name, a, options) };
+};
+
+// Ein Übernahmeschritt: Paket holen, übernehmen, offene Aufgaben dort sperren. Meldet, was dort noch läuft.
+async function pullStep(call, { partial }) {
+  const bundle = await call('ardai_state_export', { partial });
+  const result = await importState(bundle, { dryRun: false });
+  const ids = bundle.tasks.filter((x) => LOCKABLE.has(x.status) && result.imported.includes(x.id)).map((x) => x.id);
+  const released = ids.length ? (await call('ardai_state_release', { ids, to: selfId(), confirm: true })).released : [];
+  return { ...result, remoteReleased: released, pending: bundle.pending || [] };
+}
+
+async function pullFrom(id, { mode = 'now' } = {}) {
+  const { peer, call } = peerAccess(id);
+  if (mode === 'now') return pullStep(call, { partial: false });
+  if (readJson(followFile, null)) throw new Error('Es läuft bereits eine fortlaufende Übernahme. Erst abbrechen.');
+  await call('ardai_pull_begin', { requester: selfId(), confirm: true });
+  if (mode === 'stop') {
+    try {
+      const stopped = await call('ardai_stop_running', { confirm: true }, { timeoutMs: 150_000 });
+      if (stopped.stillRunning.length) throw new Error(`Dort laufen noch: ${stopped.stillRunning.join(', ')}.`);
+      return await pullStep(call, { partial: false });
+    } finally {
+      await call('ardai_pull_end', { confirm: true }).catch((err) => log(`Sperre bei ${peer.name} nicht aufgehoben:`, err.message));
+    }
+  }
+  writeJsonAtomic(followFile, { from: peer.id, since: nowIso(), steps: 0, transferred: [], tries: 0, retryAt: null, lastError: null, claimUntil: null });
+  await followTick(true);
+  return { follow: true, summary: `Fortlaufende Übernahme von ${peer.name} läuft: abgeschlossene Aufgaben werden laufend geholt, bis dort nichts mehr läuft.` };
+}
+
+// Ein Schritt der fortlaufenden Übernahme; läuft aus Runner und Web-Oberfläche heraus, höchstens einer zur Zeit.
+async function followTick(force = false) {
+  const plan = readJson(followFile, null);
+  if (!plan) return;
+  const claim = followClaim(plan, { force });
+  if (!claim) return;
+  writeJsonAtomic(followFile, claim);
+  try {
+    const { peer, call } = peerAccess(plan.from);
+    const result = await pullStep(call, { partial: true });
+    const next = { ...claim, steps: claim.steps + 1, transferred: [...new Set([...claim.transferred, ...result.imported])], tries: 0, retryAt: null, lastError: null, claimUntil: null };
+    if (result.imported.length) log(`Übernahme von ${peer.name}: ${result.imported.join(', ')}${result.pending.length ? ` (dort läuft noch: ${result.pending.join(', ')})` : ''}`);
+    if (result.pending.length) { writeJsonAtomic(followFile, next); return; }
+    await call('ardai_pull_end', { confirm: true });
+    fs.rmSync(followFile, { force: true });
+    log(`Übernahme von ${peer.name} abgeschlossen: ${next.transferred.length} Aufgabe(n).`);
+  } catch (err) {
+    writeJsonAtomic(followFile, followFail(claim, err.message));
+    log(`Übernahme von ${plan.from} gestört (neuer Versuch folgt):`, err.message);
+  }
+}
+
+async function cancelFollow() {
+  const plan = readJson(followFile, null);
+  if (!plan) return 'Keine fortlaufende Übernahme aktiv.';
+  fs.rmSync(followFile, { force: true });
+  try { await peerAccess(plan.from).call('ardai_pull_end', { confirm: true }); }
+  catch (err) { return `Übernahme abgebrochen, aber die Sperre bei ${plan.from} ließ sich nicht aufheben (${err.message}). Dort in der Oberfläche „Abbrechen“ wählen.`; }
+  return `Fortlaufende Übernahme von ${plan.from} abgebrochen.`;
+}
+
+// Was läuft bei der Gegenstelle gerade? Für die Auswahl im Dialog „Jetzt holen“.
+async function peekRemote(id) {
+  const status = await peerAccess(id).call('ardai_status', {});
+  return { running: status.tasks.filter((x) => x.status === 'running').map((x) => ({ id: x.id, title: x.title, agent: x.agent })), open: status.tasks.filter((x) => LOCKABLE.has(x.status)).length };
+}
+
+// Erreichbarkeit der anderen Instanzen: Ergebnisse 30 s im Speicher, Prüfung im Hintergrund (die Seite fragt alle 5 s,
+// eine Prüfung kann bis zu 4 s dauern und soll den Abruf nicht aufhalten).
+const PROBE_TTL_MS = 30_000;
+const probeCache = new Map();
+function refreshProbe(url) {
+  const entry = probeCache.get(url) || {};
+  if (entry.pending) return entry.pending;
+  const pending = probeInstance(url)
+    .catch((error) => ({ reachable: false, mcp: false, hostBlocked: false, detail: error.message, at: nowIso() }))
+    .then((result) => { probeCache.set(url, { result, at: Date.now() }); return result; });
+  probeCache.set(url, { ...entry, pending });
+  return pending;
+}
+
+function instancesOverview({ refresh = false } = {}) {
+  const fresh = freshState();
+  const { instances, error } = instanceList(refresh);
+  const follow = readJson(followFile, null);
+  return { self: selfId(), file: path.basename(instancesFile(repoRoot)), instances: describeInstances(instances).map((x) => {
+      if (x.self) return x;
+      const entry = probeCache.get(x.url);
+      if (!entry?.pending && (refresh || !entry || Date.now() - entry.at > PROBE_TTL_MS)) refreshProbe(x.url);
+      const current = probeCache.get(x.url);
+      return { ...x, reachability: current?.result || null, checking: Boolean(current?.pending) };
+    }), listError: error,
+    follow: follow && { from: follow.from, since: follow.since, steps: follow.steps, transferred: follow.transferred, lastError: follow.lastError, retryAt: follow.retryAt },
+    transfer: fresh.transfer || null, lastTransfer: fresh.lastTransfer || null,
+    running: fresh.tasks.filter((x) => x.status === 'running').length, runner: isRunner || Boolean(runnerAlive()) };
+}
+
+// ardai transfer pull|push <URL> [--token-file F] [--yes] [--keep]: Arbeit zwischen zwei ardai-Instanzen verschieben.
+// pull holt von der Gegenstelle, push schickt dorthin. Ohne --yes nur Vorschau. Danach sind die übertragenen
+// Aufgaben auf der abgebenden Seite gesperrt ("handed-over"); --keep lässt sie dort aktiv (reine Kopie).
+async function cmdTransfer(args) {
+  const [direction, url] = args;
+  if (!['pull', 'push'].includes(direction) || !url) throw new Error(`Aufruf: ${brand.cli} transfer pull|push <URL der Gegenstelle> [--token-file Datei] [--yes] [--keep]. Token sonst aus ARDAI_REMOTE_TOKEN.`);
+  const option = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
+  const yes = args.includes('--yes');
+  const token = remoteToken(process.env, option('--token-file'));
+  const call = (name, a) => callRemote(url, token, name, a);
+  let summary, imported;
+  if (direction === 'pull') {
+    const bundle = await call('ardai_state_export', {});
+    const result = await importState(bundle, { dryRun: !yes });
+    ({ summary, imported } = result);
+    console.log(`${yes ? 'Übernommen' : 'Vorschau (nichts geändert)'}:
+${summary}`);
+    if (yes && imported.length && !args.includes('--keep')) {
+      console.log(await call('ardai_state_release', { ids: imported, to: os.hostname(), confirm: true }).then((r) => `Gegenstelle gesperrt: ${r.released.join(', ') || '–'}${r.skipped.length ? `; übersprungen: ${r.skipped.map((x) => `${x.id} (${x.reason})`).join(', ')}` : ''}`));
+    }
+  } else {
+    const bundle = await exportState();
+    const result = await call('ardai_state_import', { bundle, dryRun: !yes, confirm: yes });
+    ({ summary, imported } = result);
+    console.log(`${yes ? 'Gegenstelle hat übernommen' : 'Vorschau (nichts geändert)'}:
+${summary}`);
+    if (yes && imported.length && !args.includes('--keep')) {
+      const r = await releaseState(imported, new URL(url).host);
+      console.log(`Hier gesperrt: ${r.released.join(', ') || '–'}${r.skipped.length ? `; übersprungen: ${r.skipped.map((x) => `${x.id} (${x.reason})`).join(', ')}` : ''}`);
+    }
+  }
+  if (!yes) console.log(`
+Zum Ausführen wiederholen mit --yes.`);
 }
 
 // ardai hints [--all]: gesammelte Hinweise der Agenten (auch archivierter Aufgaben)
@@ -1452,6 +2134,9 @@ function cmdStatus() {
   }
   console.log('');
   for (const t of state.tasks) console.log(`${t.id.padEnd(20)} ${t.status.padEnd(12)} ${(t.assignedAgent || t.lastAgent || '').padEnd(7)} ${t.lastNote || ''}`);
+  const ahead = git.mainAhead(3);
+  if (ahead?.count) console.log(`
+Hinweis: ${ahead.base} ist ${ahead.count} Commit(s) voraus, ${config.integrationBranch} enthält sie noch nicht (Stand des letzten Fetch). Merge bewusst auslösen: ${brand.cli} merge-main`);
   const open = state.questions.filter((q) => q.blocking && !q.answer);
   const hintList = state.questions.filter((q) => !q.blocking && !q.answer && !q.acknowledgedAt);
   if (open.length) {
@@ -1543,7 +2228,7 @@ function cmdInit() {
   fs.chmodSync(hookDst, 0o755);
   git.ensureIntegrationBranch();
   git.git(repoRoot, ['push', '-u', config.remote, config.integrationBranch], { check: false });
-  for (const [name, cfg] of Object.entries(config.agents)) if (cfg.enabled) git.ensureWorktree(name);
+  for (const [name, cfg] of Object.entries(config.agents)) if (agentEnabled(config.agents, state, name)) git.ensureWorktree(name);
   git.ensureWorktree('integration');
   save();
   console.log(`Init fertig: Hook installiert, Branch ${config.integrationBranch}, Worktrees unter ${git.worktreeRoot}`);
@@ -1566,7 +2251,7 @@ function cmdInstallCli([dir], brand = DEFAULT_BRAND) {
   console.log(`${brand.cli} installiert in ${target}${onPath ? '' : ' – ACHTUNG: Verzeichnis liegt nicht im PATH'}`);
 }
 
-const commands = { 'install-cli': cmdInstallCli, log: cmdLog, run: cmdRun, work: cmdWork, import: cmdImport, status: cmdStatus, patch: async (a) => console.log(await sendOrApply('patch', a)), answer: async (a) => console.log(await sendOrApply('answer', a)), retry: async (a) => console.log(await sendOrApply('retry', a)), stop: cmdStop, clean: cmdClean, hints: cmdHints, sync: cmdSync, ack: async (a) => console.log(await sendOrApply('ack', a)), serve: cmdServe, archive: async (a) => console.log(await sendOrApply('archive', a)), unarchive: async (a) => console.log(await sendOrApply('unarchive', a)), overage: async (a) => console.log(await sendOrApply('overage', a)), init: async () => console.log(await sendOrApply('init', [])), report: async () => console.log(await sendOrApply('report', [])) };
+const commands = { 'merge-main': cmdMergeMain, draft: async (a) => console.log(await runDraft(a, { wait: true })), 'agent-enabled': async (a) => console.log(await sendOrApply('agent-enabled', a)), 'install-cli': cmdInstallCli, log: cmdLog, run: cmdRun, work: cmdWork, import: cmdImport, status: cmdStatus, patch: async (a) => console.log(await sendOrApply('patch', a)), answer: async (a) => console.log(await sendOrApply('answer', a)), retry: async (a) => console.log(await sendOrApply('retry', a)), stop: cmdStop, clean: cmdClean, hints: cmdHints, transfer: cmdTransfer, sync: cmdSync, ack: async (a) => console.log(await sendOrApply('ack', a)), serve: cmdServe, archive: async (a) => console.log(await sendOrApply('archive', a)), unarchive: async (a) => console.log(await sendOrApply('unarchive', a)), overage: async (a) => console.log(await sendOrApply('overage', a)), init: async () => console.log(await sendOrApply('init', [])), report: async () => console.log(await sendOrApply('report', [])) };
 function printHelp(brand = DEFAULT_BRAND) {
   console.log([
     `${brand.name} – Orchestrator für Claude + Codex`,
@@ -1574,7 +2259,8 @@ function printHelp(brand = DEFAULT_BRAND) {
     `  ${brand.cli} work <KEY...>               Tickets importieren und bis zum Ende bearbeiten`,
     `  ${brand.cli} work --jql "<JQL>"          alle Tickets einer JQL-Abfrage, alle 30 min neu abgefragt`,
     `  ${brand.cli} import <KEY...>|--jql|--file  nur importieren (zum Prüfen)`,
-    `  ${brand.cli} run [--lan] [--exit-when-idle] alles im State abarbeiten (work/run mit -v: Verlauf im Terminal)`,
+    `  ${brand.cli} run [--lan] [--detach] [--exit-when-idle] alles im State abarbeiten (work/run mit -v: Verlauf im Terminal)`,
+    `  ${brand.cli} down                        mit --detach gestartete Prozesse (run/serve) beenden`,
     `  ${brand.cli} status                      Stand und offene Fragen`,
     `  ${brand.cli} log [TASK|AGENT] [-f] [-n N]  Verlauf der Agenten wie im Chat (-f: live folgen)`,
     `  ${brand.cli} answer <Q-ID> "<Text>"      Frage beantworten / Hinweis widersprechen`,
@@ -1582,13 +2268,18 @@ function printHelp(brand = DEFAULT_BRAND) {
     `  ${brand.cli} step START|DONE|NOTE "<Text>"  (für Agenten im Worktree) Handoff-Eintrag; DONE committet und pusht`,
     `  ${brand.cli} handoff [--all] [--last N]    (für Agenten) Plan und letzte Handoff-Einträge`,
     `  ${brand.cli} patch <TASK> --epic E --domain +pfad/-pfad --note "Text" --agent claude|codex --depends +ID/-ID --size S|M|L`,
+    `  ${brand.cli} draft list|new|show|set|subtask|ac|cover|status|check|chat|run|review|release|handover|discard  Ticket-Entwürfe (Anforderungserfassung, auch in der Web-Oberfläche unter /requirements)`,
+    `  ${brand.cli} merge-main                  main bewusst in den Integrationsbranch mergen (Konflikt: Abbruch ohne Änderung)`,
     `  ${brand.cli} ack <Q-ID>                  Hinweis bestätigen (Annahme passt)`,
     `  ${brand.cli} hints [--all]               gesammelte Hinweise der Agenten (auch archivierter Aufgaben)`,
+    `  ${brand.cli} transfer pull|push <URL> [--token-file F] [--yes] [--keep]  Aufgaben und Entwürfe zwischen zwei ardai-Instanzen verschieben (ohne --yes nur Vorschau)`,
     `  ${brand.cli} sync                        vorgemerkte Ticket-Aktualisierungen jetzt senden`,
     `  ${brand.cli} retry <TASK-ID> [--start]   gestoppte/gescheiterte Aufgabe fortsetzen`,
     `  ${brand.cli} stop [TASK-ID]              Agent abbrechen, Arbeit auf dem Branch sichern (ohne ID: alles, ${brand.name} endet)`,
     `  ${brand.cli} clean <TASK-ID>             Aufgabe verwerfen: Branch löschen, Ticket auf To Do`,
-    `  ${brand.cli} serve [--lan] [--no-open]   Web-Oberfläche (auch ohne laufenden Auftrag)`,
+    `  ${brand.cli} serve [--lan] [--no-open] [--detach]  Web-Oberfläche (auch ohne laufenden Auftrag; --detach: im Hintergrund, Protokoll in .ardai/serve.log)`,
+    `  ${brand.cli} projects list|add <Repository> [Name]|remove <ID> Projekte verwalten`,
+    `  ${brand.cli} agent-enabled <agent> on|off Agent aktivieren/deaktivieren (laufende Aufgabe abschließen)`,
     `  ${brand.cli} overage <agent> on|off      kostenpflichtige Kontingente für einen Agenten erlauben (Standard: off)`,
     `  ${brand.cli} archive|unarchive <TASK-ID> [...] Aufgaben ins Archiv / zurückholen (fertige Aufgaben in main: automatisch)`,
     `  ${brand.cli} report                      Testbericht nach resultsDir schreiben`,

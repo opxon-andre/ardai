@@ -94,13 +94,27 @@ in `.gitignore`). Format:
     { "question": "…", "context": "…", "assumption": "womit ich weitergearbeitet habe", "blocking": false }
   ],
   "tests": [
-    { "component": "src/component", "criterion": "Das angeforderte Verhalten ist durch einen Unit-Test geprüft", "kind": "check | ac | playwright | container", "result": "pass | fail | skip", "note": "bei fail: Ursache/Hinweis" }
+    { "component": "src/component", "criterion": "Das angeforderte Verhalten ist durch einen Unit-Test geprüft", "kind": "check | ac | playwright | container", "result": "pass | fail | skip", "scope": "own | foreign", "note": "bei fail: Ursache/Hinweis" }
   ]
 }
 ```
 
 `status: "done"` nur, wenn alle direkt prüfbaren Kriterien `pass` sind. Sonst
 `failed` mit Hinweis im jeweiligen Test-Eintrag.
+
+`scope`: `own` (Standard) für Tests, die dein Ticket betreffen. Ein roter Test, der nachweislich nicht
+von deiner Änderung stammt und außerhalb deines Arbeitsbereichs liegt (z. B. veraltete Fixtures), wird NICHT
+repariert und NICHT weiter untersucht: trage ihn mit `"result": "fail", "scope": "foreign"` und kurzer Ursache in
+`note` ein. Er blockiert den Abschluss nicht; ardai legt dazu einen Hinweis für Folgeaufgaben an. Roter Test im
+eigenen Bereich oder durch deine Änderung verursacht bleibt `own` und blockiert.
+
+## 7b. Hintergrundprozesse immer verdeckt starten
+
+Startest du einen Prozess losgelöst im Hintergrund (lange Testläufe, Server, Logdatei-Läufe), darf auf dem
+Rechner des Nutzers kein Konsolenfenster aufgehen: ein sichtbares Fenster wird leicht geschlossen und beendet
+dabei den Prozess oder ardai selbst. Unter Windows: PowerShell `Start-Process -WindowStyle Hidden` (mit
+`-RedirectStandardOutput/-Error` auf eine Logdatei), nie `start`/`cmd /c start` ohne `/B`. Unter Linux/macOS:
+`nohup … &` mit Umleitung. Das Ergebnis liest du aus der Logdatei, nicht aus einem Fenster.
 
 ## 8. Kontext sparen (spart Kontingent für alle)
 

@@ -21,12 +21,14 @@
     "maxConcurrency": 4,
     "requestTimeoutSeconds": 45
   },
-  "worktreeRoot": "../ardai-worktrees",
+  "worktreeRoot": "../ardai-worktrees-{project}",
   "integrationBranch": "integration",
   "baseBranch": "main",
   "remote": "origin",
   "tickSeconds": 30,
   "checkpointMinutes": 10,
+  "pushCheckpoints": true,
+  "pushSteps": true,
   "ollama": {
     "enabled": true,
     "url": "http://localhost:11434",
@@ -43,18 +45,21 @@
     "enabled": true,
     "window": 8,
     "minSamples": 3,
-    "hardFactor": 1.5,
-    "graceFactor": 1.6,
+    "estimateFactor": 1.5,
+    "hardFactor": 2,
+    "graceFactor": 2.5,
+    "rebaseFactor": 0.5,
     "reviewerModel": "sonnet"
   },
   "fallbackBackoffMinutes": 30,
   "quotaThresholdPercent": 97,
   "reimportMinutes": 30,
   "phaseTests": {
+    "enabled": true,
     "skipEpics": []
   },
   "phaseTestLocalSecrets": null,
-  "phaseTestComposeProject": "ardai-phasetest",
+  "phaseTestComposeProject": "ardai-phasetest-{project}",
   "contextDocs": [],
   "codeGraph": {},
   "agents": {

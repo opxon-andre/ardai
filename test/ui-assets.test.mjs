@@ -19,7 +19,7 @@ test('reload button requests a restart and a changed server instance reloads the
     setInterval: (fn) => { interval = fn; }, setTimeout() {}, clearTimeout() {},
     fetch: async (url, options) => {
       requests.push({ url, options });
-      return url === '/api/reload'
+      return url === 'api/reload'
         ? { json: async () => ({ ok: true, message: 'Reload requested' }) }
         : { ok: true, text: async () => '<div data-ui-instance="new"></div>' };
     },
@@ -27,7 +27,7 @@ test('reload button requests a restart and a changed server instance reloads the
   click({ target: button });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(button.disabled, true);
-  assert.equal(requests[0].url, '/api/reload');
+  assert.equal(requests[0].url, 'api/reload');
   assert.equal(requests[0].options.headers['X-Orchestrator-Token'], 'secret');
   assert.equal(reloads, 1);
   interval();
@@ -64,7 +64,7 @@ test('bulk archive preserves selection across refresh, selects all and submits o
     document, window: { ORCHESTRATOR: { token: 'test', texts: { error: 'Error' } }, scrollTo() {} },
     localStorage: { getItem: () => '[]' }, setInterval: (fn) => { interval = fn; }, setTimeout() {}, clearTimeout() {},
     fetch: async (url, options) => {
-      if (url === '/fragment') return { ok: true, text: async () => JSON.stringify(nextIds) };
+      if (url === 'fragment') return { ok: true, text: async () => JSON.stringify(nextIds) };
       requests.push({ url, body: JSON.parse(options.body) });
       return { json: async () => ({ ok: responseOk }) };
     },
@@ -85,7 +85,7 @@ test('bulk archive preserves selection across refresh, selects all and submits o
   assert.equal(count.textContent, 2);
   listeners.click({ target: button });
   await settle();
-  assert.deepEqual(requests, [{ url: '/api/archive', body: { tasks: ['NEW', 'OLD'] } }]);
+  assert.deepEqual(requests, [{ url: 'api/archive', body: { tasks: ['NEW', 'OLD'] } }]);
   assert.equal(count.textContent, 2, 'failed request keeps the selection');
   responseOk = true;
   listeners.click({ target: button });
@@ -192,4 +192,30 @@ test('mobile tabs persist across lazy updates and support keyboard navigation', 
   tabs[1].listeners.keydown({ key: 'ArrowRight', preventDefault() {} });
   assert.equal(tabs[2].attrs['aria-selected'], 'true');
   assert.equal(tabs[2].focused, true);
+});
+
+
+test('agent switches submit the individual agent and boolean state', async () => {
+  const requests = [], listeners = {};
+  const checkbox = { checked: false, getAttribute: () => 'codex2', addEventListener: (type, fn) => { listeners[type] = fn; } };
+  vm.runInNewContext(UI_SCRIPT, {
+    document: {
+      querySelectorAll: (selector) => selector === 'input[data-agent-enabled]' ? [checkbox] : [],
+      querySelector: () => null, getElementById: (id) => id === 'toast' ? {} : null, addEventListener() {},
+    },
+    window: { ORCHESTRATOR: { token: 'test', texts: {} } }, localStorage: { getItem: () => '[]' },
+    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    fetch: async (url, options) => {
+      if (options) requests.push({ url, body: JSON.parse(options.body) });
+      return options ? { json: async () => ({ ok: true }) } : { ok: false };
+    },
+  });
+  listeners.change();
+  await new Promise((resolve) => setImmediate(resolve));
+  checkbox.checked = true; listeners.change();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, [
+    { url: 'api/agent-enabled', body: { agent: 'codex2', enabled: false } },
+    { url: 'api/agent-enabled', body: { agent: 'codex2', enabled: true } },
+  ]);
 });

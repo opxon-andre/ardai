@@ -36,24 +36,25 @@ test('unfinished tasks and tasks without usage do not count', () => {
   assert.deepEqual(estimateTokens(tasks, usageOf, 'L'), { estimate: 2000, samples: 3 });
 });
 
-test('limits are 150 percent hard and 160 percent after a positive review', () => {
+test('estimate is raised by 1.5, hard limit is twice the raised estimate, grace slightly above', () => {
   const budget = budgetFor(1000, 5);
-  assert.equal(budget.hardLimit, 1500);
-  assert.equal(budget.graceLimit, 1600);
-  assert.equal(budgetState(budget, 1499), 'ok');
-  assert.equal(budgetState(budget, 1500), 'review');
+  assert.equal(budget.estimate, 1500);
+  assert.equal(budget.hardLimit, 3000);
+  assert.equal(budget.graceLimit, 3750);
+  assert.equal(budgetState(budget, 2999), 'ok');
+  assert.equal(budgetState(budget, 3000), 'review');
   const extended = { ...budget, extended: true };
-  assert.equal(budgetState(extended, 1599), 'ok');
-  assert.equal(budgetState(extended, 1600), 'exceeded');
+  assert.equal(budgetState(extended, 3749), 'ok');
+  assert.equal(budgetState(extended, 3750), 'exceeded');
 });
 
-test('after a human decision the budget is rebased on the current usage', () => {
-  const rebased = rebaseBudget({ ...budgetFor(1000, 5), extended: true, reviewedAt: 'x' }, 1500);
-  assert.equal(rebased.hardLimit, 2000);
-  assert.equal(rebased.graceLimit, 2100);
+test('after a human decision the budget is rebased: half the estimate on top of the usage', () => {
+  const rebased = rebaseBudget({ ...budgetFor(1000, 5), extended: true, reviewedAt: 'x' }, 3000);
+  assert.equal(rebased.hardLimit, 3750);
+  assert.equal(rebased.graceLimit, 4500);
   assert.equal(rebased.extended, false);
-  assert.equal(budgetState(rebased, 1999), 'ok');
-  assert.equal(budgetState(rebased, 2000), 'review');
+  assert.equal(budgetState(rebased, 3749), 'ok');
+  assert.equal(budgetState(rebased, 3750), 'review');
 });
 
 test('the same failure on the same branch content has the same fingerprint, digits and spacing are ignored', () => {
@@ -72,8 +73,9 @@ test('verdict parsing only accepts an explicit finishable true', () => {
 });
 
 test('review prompt carries the numbers and the remaining allowance', () => {
-  const text = reviewPrompt({ task: { id: 'T-1', title: 'x' }, used: 1500, budget: budgetFor(1000, 3), handoff: 'H', diffStat: 'D' });
+  const text = reviewPrompt({ task: { id: 'T-1', title: 'x' }, used: 3000, budget: budgetFor(1000, 3), handoff: 'H', diffStat: 'D', dependents: ['T-2'] });
   assert.match(text, /T-1/);
-  assert.match(text, /100 weiteren Tokens/);
+  assert.match(text, /50 % der Schätzung/);
+  assert.match(text, /T-2/);
   assert.match(text, /"finishable"/);
 });

@@ -297,12 +297,14 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `source.maxConcurrency` | `4` | Gleichzeitige REST-Ticketaktionen (1–32); Aktionen desselben Tickets bleiben geordnet. MCP-Fallback bleibt sequenziell. |
 | `source.requestTimeoutSeconds` | `45` | Zeitlimit je HTTP-Aufruf einschließlich Antwortinhalt (1–300 Sekunden). |
 | `source.todoStatus` | `"To Do"` | Jira-Zielstatus für clean. |
-| `worktreeRoot` | `"../ardai-worktrees"` | Übergeordnetes Worktree-Verzeichnis, ab Projektwurzel aufgelöst. |
+| `worktreeRoot` | `"../ardai-worktrees-{project}"` | Übergeordnetes Worktree-Verzeichnis, ab Projektwurzel aufgelöst; `{project}` wird durch Repository-Name und ID ersetzt. Vorhandene alte Worktrees werden weiterverwendet. |
 | `integrationBranch` | `"integration"` | Automatisches Merge-Ziel; für sicheren Betrieb von main getrennt halten. |
 | `baseBranch` | `"main"` | Ausgangsbranch zum Anlegen von integration. |
 | `remote` | `"origin"` | Git-Remote für Fetch/Push. |
 | `tickSeconds` | `30` | Scheduler-Intervall in Sekunden. |
 | `checkpointMinutes` | `10` | Minuten zwischen automatischen Sicherungen laufender Aufgaben unter `refs/ardai/wip/<Aufgabe>` (temporärer Index, Agent-Branch bleibt unberührt); 0 schaltet ab. |
+| `pushCheckpoints` | `true` | Sicherungs-Ref `refs/ardai/wip/<Aufgabe>` nach jedem Checkpoint zum Remote pushen; `false` hält Checkpoints nur lokal (weniger Upload). |
+| `pushSteps` | `true` | `step DONE` pusht den Task-Branch nach jedem Teilziel; `false` committet nur lokal. Der Branch wird bei Stopp/Outage gepusht, der gemergte Integration-Branch nach Abschluss der Aufgabe. |
 | `ollama` | object (see child fields) | Optionales lokales Modell, das den Review-Kommentar umformuliert; Default an, ohne erreichbaren Ollama gilt der Vorlagentext. |
 | `ollama.enabled` | `true` | Ollama für Kommentar-Entwürfe nutzen; bei jedem Fehler gilt der Vorlagentext. |
 | `ollama.url` | `"http://localhost:11434"` | Adresse des Ollama-Servers. |
@@ -317,16 +319,19 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `budget.enabled` | `true` | Schaltet das Token-Budget mit false ab. |
 | `budget.window` | `8` | Anzahl der zuletzt fertigen Aufgaben gleicher Größe für den Durchschnitt. |
 | `budget.minSamples` | `3` | Mindestanzahl fertiger Aufgaben dieser Größe; darunter läuft die Aufgabe ohne Grenze, während der Durchschnitt kalibriert. |
-| `budget.hardFactor` | `1.5` | Harte Grenze als Vielfaches der Schätzung; beim Erreichen wird der Agent beendet und der Stand geprüft. |
-| `budget.graceFactor` | `1.6` | Äußerste Grenze als Vielfaches der Schätzung, nur nach einer Prüfung mit eindeutigem Abschlusssignal; sonst entscheidet ein Mensch. |
+| `budget.estimateFactor` | `1.5` | Hebt die Erstschätzung an (Durchschnitt × Faktor). |
+| `budget.rebaseFactor` | `0.5` | Zusatzbudget nach Entscheidung des Menschen, als Vielfaches der Schätzung. |
+| `budget.hardFactor` | `2` | Harte Grenze als Vielfaches der Schätzung; beim Erreichen wird der Agent beendet und der Stand geprüft. |
+| `budget.graceFactor` | `2.5` | Äußerste Grenze als Vielfaches der Schätzung, nur nach einer Prüfung mit eindeutigem Abschlusssignal; sonst entscheidet ein Mensch. |
 | `budget.reviewerModel` | `"sonnet"` | Claude-Modell des kurzen Prüflaufs an der harten Grenze. |
 | `fallbackBackoffMinutes` | `30` | Agentensperre in Minuten, wenn der Reset-Zeitpunkt unbekannt ist. |
 | `quotaThresholdPercent` | `97` | Vorab-Sperrgrenze für Kontingentauslastung in Prozent. |
 | `reimportMinutes` | `30` | Jira-Import-Cache und Aktualisierungsintervall für work --jql in Minuten; --reimport erzwingt Import. |
 | `phaseTests` | Objekt (siehe Unterfelder) | Gebündelte Epic-Testplanung. |
+| `phaseTests.enabled` | `true` | Phasentests automatisch einplanen. Sie brauchen Docker; der Container setzt `ARDAI_PHASE_TESTS=off`, solange `compose.docker.yaml` nicht aktiviert ist. Die Umgebungsvariable `ARDAI_PHASE_TESTS` (`on`/`off`) überstimmt dieses Feld. |
 | `phaseTests.skipEpics` | `[]` | Von automatischen Phasentests ausgeschlossene Epic-IDs. |
 | `phaseTestLocalSecrets` | `null` | Null deaktiviert Bereitstellung; sonst ignoriertes repo-relatives Verzeichnis, nur für Phasentests kopiert und danach entfernt. |
-| `phaseTestComposeProject` | `"ardai-phasetest"` | Eigener Docker-Compose-Projektname im Phasentest-Auftrag. |
+| `phaseTestComposeProject` | `"ardai-phasetest-{project}"` | Eigener Docker-Compose-Projektname im Phasentest-Auftrag; `{project}` wird durch die Repository-ID ersetzt. |
 | `contextDocs` | `[]` | Liste von {path, note?} für Projektkontext im Aufgaben-Prompt. |
 | `codeGraph` | `{}` | Optionale code-review-graph-Anbindung; leer deaktiviert. |
 | `agents` | Objekt (siehe Unterfelder) | Benannte Agenten-Konfigurationsobjekte. |
@@ -447,6 +452,8 @@ damit der Button erscheint.
 `stop <ID>` beendet den Prozessbaum, versucht Autosave/Push und lässt stopped bis retry bestehen;
 `stop` beendet alle Agenten und den Runner. `clean <ID>` löscht lokale/Remote-Task-Branches,
 Fragen und Testergebnisse und merkt Jira To Do vor; integrierte Aufgaben sind davon ausgeschlossen.
+Jeder Agent hat vor seinem Namen einen eigenen Aktivierungsschalter. Beim Ausschalten beendet er die laufende Aufgabe und startet keine neue. Beim Einschalten nimmt die bestehende Aufgabenvergabe ihn wieder auf; Kontingent- und Abhängigkeitsprüfungen gelten weiterhin. Der Zustand bleibt über Neustarts erhalten und hat Vorrang vor `agents.<name>.enabled`. Per CLI: `ardai agent-enabled <agent> on|off`.
+
 `archive`/`unarchive` verbergen/zeigen Einträge. `overage codex on|off` (auch claude) schaltet
 kostenpflichtige Nutzung im State für alle Geschwister desselben Agententyps. Jede Kachel
 hat einen gemeinsamen Schalter und die Projekt-Tokenstatistik inklusive Archiv:
@@ -518,6 +525,168 @@ Der Dokumentationstest prüft jedes Default-Feld samt Blattwert in beiden README
 ## Tokens sparen
 
 Jeder Werkzeugaufruf und jede Ausgabe bleibt im Kontext des Agenten und wird in jedem weiteren Turn erneut gelesen. Deshalb bestimmen die Größe des Basiskontexts und die Zahl der Turns den Verbrauch. Gemessen an 82 Läufen: Der Standard-Basiskontext von Claude Code liegt bei etwa 34.000 Tokens pro Turn. Die Standardwerte dieses Tools senken ihn auf rund 10.000: `--tools` beschränkt die eingebauten Werkzeuge auf die sechs fürs Programmieren nötigen, `ENABLE_TOOL_SEARCH=true` lädt MCP-Werkzeugdefinitionen bei Bedarf, `--disable-slash-commands` entfernt die Skill-Liste. Die Befehle `ardai step` und `ardai handoff` (siehe Agentenprotokoll) ersetzen drei Werkzeugaufrufe je Arbeitsschritt durch einen und halten die Handoff-Datei kurz.
+
+## Tokenverbrauch und unabhängige Projekte
+
+Unter der Kopfzeile führt eine gemeinsame Navigationsleiste zu **Steuerung**,
+**Anforderungen** und **Hilfe**. Sie erscheint auf allen drei Seiten und markiert
+die aktive Seite. Beim Seitenwechsel bleibt der Projektkontext erhalten.
+Das große Fragezeichen im Kreis oben rechts öffnet eine eigene Hilfeseite in einem
+neuen Tab. Dort stehen Hinweise zu Projekteinrichtung und Registrierung,
+Agentenschaltern, Aufträgen, Tokenverbrauch und dem Neuladen von Änderungen.
+
+Die Agentenkacheln zählen den Verbrauch ab dem ersten Start mit der neuen Erfassung.
+Alte Logs werden nur als Ausgangsstand gelesen; es wird keine Historie nachgetragen.
+**Reset** setzt In, Out, Cache und New der jeweiligen Agentenfamilie auf null und
+speichert den neuen Ausgangsstand dauerhaft. Geschwisteragenten werden zusammengezählt.
+**Details** öffnet ein gemeinsames Diagramm mit den Zeiträumen 1 Tag, 1 Woche,
+1 Monat (30 Tage), 6 Monate (183 Tage) und 1 Jahr (365 Tage). Die Kurven zeigen
+Tokens je Intervall: 5 Minuten in der Tagesansicht, Stunden in Wochen-/Monatsansichten
+und Tage in den längeren Ansichten. Die Summen unter dem Diagramm gelten seit
+Erfassungsbeginn und bleiben von Reset unberührt.
+
+`<runtimeDir>/usage-history.json` enthält begrenzte Rundlaufarchive mit 577
+Fünfminuten-, 745 Stunden- und 367 Tagesplätzen je Familie sowie dauerhafte Zähler.
+Es ist keine zusätzliche Datenbankinstallation nötig. Messungen erfolgen beim
+Auswerten neuer Verbrauchsdaten; nachgelieferte Tokenzahlen werden bei ihrer
+Erfassung verbucht. Während ardai nicht läuft, werden keine Messpunkte erzeugt.
+Die Begrenzung betrifft die Zeitreihe; vorhandene Agentenlogs bleiben unverändert.
+
+Weitere lokale Git-Repositories mit eigener `ardai.config.json` werden per
+`ardai projects add <Repository-Pfad> "Projektname"` registriert.
+Eine Konfigurationsdatei allein trägt das Repository nicht automatisch in die Liste ein.
+Die Oberfläche enthält nur die Projektauswahl; diese öffnet die eigene Oberfläche
+oder startet sie bei Bedarf. Aufgaben werden dort wie bisher über einen Auftrag
+gestartet. Bereits laufende Projekte arbeiten unabhängig weiter; Stoppen, Schalter,
+Reset, Jira-Konfiguration, Logs und Zähler wirken nur im jeweiligen Repository.
+Jedes Projekt konfiguriert seine Jira-Zugangsdaten selbst, beispielsweise in seiner
+eigenen `.ardai.env` (ohne diese Datei die `.env`) oder über `source.tokenFile`. Zugangsdaten und Konfigurations-Overrides
+des vorherigen Projekts werden beim Start einer anderen Oberfläche nicht übernommen.
+
+Die gemeinsame Liste enthält nur Projektpfade und Anzeigenamen und liegt unter
+`~/.ardai/projects.json`; mit `ARDAI_PROJECTS_FILE` lässt sich ein anderer Speicherort
+festlegen. Im Container müssen alle registrierten Repository-Pfade dort erreichbar
+und die Projektliste persistent eingebunden sein. Projektverwaltung per CLI:
+
+```text
+ardai projects add /pfad/zum/repository "Projektname"
+ardai projects list
+ardai projects remove <ID>
+```
+
+Das Entfernen eines Listeneintrags löscht kein Repository und beendet keinen Runner.
+Die Standardpfade für Worktrees und Compose-Phasentests enthalten jetzt eine
+Repository-ID. Eigene ältere Konfigurationen mit gemeinsamem `worktreeRoot` müssen
+vor parallelem Betrieb getrennte Pfade erhalten. Überschneidende Datenverzeichnisse
+werden bei der Registrierung abgewiesen. Nach einem Wechsel des Worktree-Pfads
+`ardai init` erneut ausführen, um den Push-Hook anzupassen; alte Worktrees werden
+nicht automatisch gelöscht. Projektwechsel öffnen eine eigene Serveradresse mit
+eigenem Port; im LAN müssen die entsprechenden Ports erreichbar sein.
+
+## Anforderungserfassung (Ticket-Entwürfe)
+
+Anforderungen lassen sich vollständig remote erfassen, von der ersten Idee bis zur Umsetzung.
+Dazu im Dashboard **Anforderungen** öffnen (`/requirements`) oder `ardai draft …` verwenden.
+Jede Anforderung ist ein *Entwurf* in `.orchestrator/drafts/` und durchläuft diese Stufen:
+
+| Stufe | Status | Wer |
+| --- | --- | --- |
+| Diskussion im Chat | `discussing` | Du und ein Claude-Agent, der den Code liest und die aktiven Aufgaben und Branches kennt |
+| Entwurf: Story, grobe Subtasks, frühe Schätzung | `drafted` | Claude |
+| Verfeinerung: Story, technische Subtasks, Akzeptanzkriterien, Testabdeckung je Kriterium (bestehender Test mit Fundstelle oder neuer Test) | `refined` | Claude |
+| Unabhängiges Review, korrigiert direkt oder gibt zurück (höchstens 2 Überarbeitungsrunden, dann `blocked`) | `reviewed` / `rework` | Codex |
+| Freigabe | `ready` | Du oder automatisch |
+| Übergabe: Jira-Story mit Subtasks, danach die Entwicklungsagents | `queued` | ardai |
+
+**Modi:** *Plan*-Entwürfe werden zu einem Epic gebündelt und gemeinsam freigegeben. *Ad-hoc*-Entwürfe
+(Bugs, akute Änderungen) gehen den kurzen Weg. In beiden Modi kann ein Entwurf einzeln freigegeben
+werden. Ein geprüftes **S**-Ticket ohne Überschneidung harter Domänen mit laufenden oder bereiten
+Aufgaben und mit erledigten Abhängigkeiten darf sofort freigegeben und übergeben werden.
+
+**Schätzung:** Aufwand (S/M/L), Komplexität (low/medium/high) und empfohlene Agent-Familie werden so
+früh wie möglich gesetzt und später verfeinert. Aufwand und Agent-Familie gehen in die Aufgabe über.
+
+Die Agenten arbeiten in einem Wegwerf-Worktree (`<worktreeRoot>/refine`, detached) und schreiben nur
+eine Ergebnisdatei; Branches und Jira ändern sie nicht. Die Jira-Tickets legt ardai selbst per REST an
+(`ARDAI_JIRA_EMAIL` / `ARDAI_JIRA_TOKEN`, siehe Installation) im Projekt aus der optionalen Einstellung
+`source.projectKey` (`source.storyType` und `source.subtaskType` stehen standardmäßig auf `Story` und
+`Sub-task`). Ohne Jira-Zugang wird die Übergabe abgelehnt, bis du eine lokale Übergabe bestätigst
+(`--local`, Aufgaben-ID `local-N`, kein Jira-Ticket). Ein fehlgeschlagener Jira-Aufruf behält seinen
+Fortschritt; ein erneuter Versuch legt nichts doppelt an.
+
+```sh
+ardai draft new --mode adhoc "Login schlägt bei leerem Passwort fehl"
+ardai draft chat DRAFT-1 "Passiert nur in der mobilen Ansicht"   # diskutieren
+ardai draft run draft DRAFT-1                                    # Diskussion beenden
+ardai draft run pipeline DRAFT-1                                 # verfeinern + Codex-Review (Schleife bei rework)
+ardai draft release DRAFT-1                                      # sofort bei S, sonst Bündel (--direct / --bundle)
+ardai draft handover --epic EPIC-1                               # freigegebenes Bündel übergeben
+```
+
+## Fernbetrieb: main, Anmeldung, Pfadpräfix, MCP
+
+**Wer welchen Branch schreibt.** ardai arbeitet nur auf `task/*` und ist der einzige Schreiber des
+Integrationsbranches; `main` und deine eigenen Branches gehören dir. ardai mergt `main` nie von selbst in den
+Integrationsbranch. Es fetcht regelmäßig und zeigt ein Banner (und eine Zeile in `ardai status`), wenn `main`
+Commits hat, die der Integrationsbranch noch nicht enthält. Den Merge löst du bewusst aus: `ardai merge-main`,
+der Knopf im Banner oder das MCP-Werkzeug `ardai_merge_main`. Bei Konflikten bricht er ab, ohne etwas zu
+verändern, und nennt die Dateien. Ein Merge in den Integrationsbranch, dessen Push abgelehnt wird oder dessen
+Branch vom Remote abweicht, gilt nicht mehr als Erfolg: die Aufgabe wartet als `needs-human`, statt erneut
+ausgeführt zu werden.
+
+**Serverbetrieb.** Die Seiten verwenden relative Adressen und funktionieren hinter einem Reverse-Proxy unter
+jedem Pfadpräfix (TLS bleibt im Webserver; ein Angie-/nginx-Ausschnitt steht in CONTAINER.md). Mit
+`ARDAI_OIDC_ISSUER` (mit einem Testanbieter geprüft; auf Keycloak ausgelegt, Zugriff über eine Gruppe, z. B.
+`ardai_dev`) verlangen alle Seiten eine Anmeldung; ohne OIDC bietet `ARDAI_ADMIN_PASSWORD_FILE` einen lokalen
+Admin für interne Netze. Es gibt keine Sperre nach Fehlversuchen (sie würde Angreifern erlauben, alle
+auszusperren); den Schutz vor Durchprobieren übernimmt der Identitätsanbieter. Mit `ARDAI_API_TOKEN_FILE` stellt `/mcp` einen MCP-Server
+bereit (eigenes Bearer-Token), damit VS Code und Claude Code Entwürfe, Status und `merge-main` auf einem
+entfernten ardai bedienen können. Einrichtung, Keycloak-Client und Sicherheitshinweise:
+[CONTAINER.md](CONTAINER.md#anmeldung-pfadpräfix-und-webserver).
+
+### Arbeit zwischen zwei ardai-Instanzen verschieben
+
+Ein neuer Server kennt die bisherigen Aufgaben und Entwürfe nicht. `ardai transfer` verschiebt sie einmalig (kein
+dauerhafter Sync) über den MCP-Zugang der Gegenstelle. Den Code tragen die Git-Branches auf dem Remote; übertragen werden
+Aufgaben, ihre Fragen und die Ticket-Entwürfe, nicht Agent-Sitzungen, Logs und Verbrauchszähler.
+
+```sh
+export ARDAI_REMOTE_TOKEN=…                 # ARDAI_API_TOKEN der Gegenstelle (oder --token-file)
+ardai transfer pull https://ardai.example/ardai          # Vorschau: Arbeit von dort holen
+ardai transfer pull https://ardai.example/ardai --yes    # übernehmen; dort werden die Aufgaben gesperrt
+ardai transfer push https://ardai.example/ardai --yes    # umgekehrt: von hier dorthin schicken
+```
+
+Ohne `--yes` gibt es nur eine Vorschau. Beide Seiten müssen dasselbe Git-Remote verwenden, und es darf keine Aufgabe
+laufen (erst `ardai stop`). Je Aufgabe gewinnt die weiter fortgeschrittene Seite; bei gleichem Fortschritt mit
+verschiedenem Status bleibt der lokale Stand und der Konflikt wird gemeldet. Fehlt der Branch einer unterbrochenen
+Aufgabe hier, bricht die Übernahme ab (die Quelle muss ihn zuerst pushen). Übertragene offene Aufgaben stehen an der
+Quelle danach als „übergeben“ (`handed-over`) und werden dort nicht mehr gestartet; `--keep` macht eine reine Kopie.
+Adressen der Gegenstellen dürfen `http://` sein (lokales Netz); das Token geht dann im Klartext über die Leitung, über öffentliche Verbindungen sorgst du selbst für https. Entwürfe werden nur kopiert, nicht gesperrt. Zurückschieben funktioniert in die Gegenrichtung genauso. Dafür bietet der
+MCP-Server auch `ardai_state_export`, `ardai_state_import` und `ardai_state_release`.
+
+**Oberfläche und Instanzliste.** Auf der Seite „Instanzen“ (`/instances`) stehen alle bekannten ardai-Instanzen. Die Liste
+liegt als `ardai.instances.json` (ID, Name, Adresse) im Git-Remote und ist damit auf allen Geräten dieselbe. „Eintragen“ und
+„Entfernen“ schreiben einen eigenen Commit direkt auf den Remote-Branch (Standard: `baseBranch`, mit
+`ARDAI_INSTANCES_BRANCH` wählbar) und pushen ihn; Arbeitsbaum und Index des Repositorys bleiben unberührt. Das braucht
+Push-Recht auf diesen Branch (bei geschütztem Branch einen anderen wählen). Beim Öffnen der Seite und mit „Liste
+aktualisieren“ wird der Remote geholt (das dauert einen Moment); sonst zeigt die Seite den lokal zwischengespeicherten Stand.
+Die API-Tokens der Gegenstellen stehen nie in Git, sondern pro Gerät in `~/.ardai/peer-tokens.json` (Modus 0600,
+`ARDAI_PEER_TOKENS_FILE` wählt einen anderen Ort) und werden nie angezeigt. `ARDAI_INSTANCE_ID` (sonst der Rechnername)
+sagt einer Instanz, welcher Eintrag sie selbst ist. Je Gegenstelle gibt es:
+
+- **Übergeben, sobald möglich** („Feierabend“): diese Instanz startet nichts Neues mehr, laufende Agenten arbeiten fertig,
+  danach werden alle offenen Aufgaben und Entwürfe übertragen und hier gesperrt. Ein Hinweis auf der Steuerungsseite zeigt
+  die geplante Übergabe; „Abbrechen und weiterarbeiten“ nimmt sie zurück. Ist die Gegenstelle nicht erreichbar, bleibt die
+  Instanz gesperrt und versucht es mit wachsendem Abstand (bis 15 min) erneut; der Fehler steht in der Oberfläche.
+  Mit `autoStartRunner` startet die Zielinstanz nach der Übernahme selbst.
+- **Jetzt holen**: Läuft bei der Gegenstelle nichts, wird sofort übernommen. Laufen dort Aufgaben, zeigt ein Dialog sie an
+  und bietet an:
+  1. *Laufende Aufgaben beenden und sofort übertragen*: dort wird alles beendet (die Arbeit bleibt auf den Branches), die
+     Aufgaben kommen hier fortsetzbar an.
+  2. *Auf laufende Aufgaben warten und danach übertragen*: dort startet nichts Neues mehr. Diese Instanz fragt alle 30 s
+     nach und übernimmt, was dort fertig geworden ist, bis nichts mehr läuft; dann endet die Sperre dort. Die abholende
+     Seite fragt an, die Gegenstelle muss sie also nicht erreichen können. „Übernahme abbrechen“ beendet das jederzeit.
 
 ## Status / Contributing
 
