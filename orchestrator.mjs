@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { jiraSizeValue } from './lib/task-size.mjs';
+import { canBulkAction } from './lib/task-actions.mjs';
 // Orchestrator für Claude + Codex. Läuft ohne KI und damit unabhängig vom
 // Kontingent der Agenten. Bedienung: siehe README.md in diesem Ordner.
 import { mergeNewSecrets } from './lib/secrets.mjs';
@@ -311,7 +313,7 @@ async function startTask(agent, task) {
     : [];
   const secretsProvided = isPhaseTest && provideLocalSecrets(wt);
   const prompt = resume
-    ? resumePrompt(task, protocolAddendum(repoRoot, brand, config.protocolAddendum), brand.cli)
+    ? resumePrompt(task, protocolAddendum(repoRoot, brand, config.protocolAddendum), brand.cli, answers)
     : taskPrompt({ phaseTestBudgetMinutes: config.phaseTests?.maxRunMinutes || null, task, agent, otherTasks: running(), takeover, answers, contextDocs: config.contextDocs || [], cli: brand.cli, jiraCloudId: config.source?.cloudId || '', jiraManaged: Boolean(jiraRest()), priorResults, secretsProvided, localSecrets: config.phaseTestLocalSecrets, composeProject: config.phaseTestComposeProject, protocolAddendum: protocolAddendum(repoRoot, brand, config.protocolAddendum) });
 
   // Kleine Aufgaben laufen mit einem schnelleren Modell bzw. weniger Reasoning (config: agents.<name>.bySize)
@@ -546,7 +548,7 @@ function retryOrFail(task, reason) {
       id: `Q${state.nextQuestion++}`, taskId: task.id, agent: ORCHESTRATOR_AGENT, at: nowIso(), blocking: true, answer: null,
       question: `${task.id} ist nach ${task.failures} Fehlschlägen gescheitert${unchanged ? ' (derselbe Fehler auf unverändertem Stand)' : ''}. Wie weiter?`,
       context: reason,
-      assumption: `Aufgabe ruht, andere Aufgaben laufen weiter. Eine Antwort setzt sie nicht fort; Fortsetzen nur bewusst per "${brand.cli} retry ${task.id} --force".`,
+      assumption: `Aufgabe ruht, andere Aufgaben laufen weiter. Eine Antwort auf die offenen Fragen setzt sie mit erneuertem Budget fort; alternativ "${brand.cli} retry ${task.id} --force".`,
     });
   } else {
     task.status = 'ready';
@@ -647,6 +649,7 @@ async function reviewBudgetStop(task, agent, kind) {
   if (verdict.finishable) {
     task.budget.extended = true;
     task.status = 'interrupted';
+    scope?.add(task.id);
     addNote(task, `Token-Budget: Gegen-Agent ${reviewer} entscheidet: weiterarbeiten (${verdict.reason}); erhöhtes Budget bis ${fmtTokens(task.budget.graceLimit)}.`);
     task.notes = [...(task.notes || []), `Dein Token-Budget war erreicht (${fmtTokens(used)}); ein Gegen-Agent hat es auf ${fmtTokens(task.budget.graceLimit)} erhöht, weil der Stand erfolgversprechend ist. Keine neuen Teilziele, nur das Nötige zum Abschluss, dann ${brand.cli} step DONE und result.json. Ist auch dieses Budget aufgebraucht, wird die Aufgabe gestoppt.`];
   } else {
@@ -738,6 +741,18 @@ let shutdownRequested = false;      // "alles stoppen": danach beendet sich arda
 let reloadRequested = false;
 
 async function applyCommand(cmd, args = []) {
+  if (cmd === 'bulk') {
+    const [action, ids] = args;
+    if (!['stop', 'retry', 'clean'].includes(action) || !Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== 'string' || !id.trim())) throw new Error('Ungültige Sammelaktion.');
+    const messages = [];
+    for (const id of new Set(ids)) {
+      const task = taskById(id);
+      if (!canBulkAction(task, action)) { messages.push(`${id}: übersprungen`); continue; }
+      try { messages.push(await applyCommand(action, action === 'retry' ? [id, '--force'] : [id])); }
+      catch (error) { messages.push(`${id}: ${error.message}`); }
+    }
+    return messages.join('\n');
+  }
   if (cmd === 'usage-reset') {
     const family = args[0];
     if (!Object.values(config.agents).some((a) => a.kind === family)) throw new Error('Unbekannte Agentenfamilie.');
@@ -818,13 +833,18 @@ ${formatReport(report)}`;
     q.answer = text.join(' ');
     q.answeredAt = nowIso();
     const stillBlocking = state.questions.some((x) => x.taskId === q.taskId && x.blocking && !x.answer);
-    if (task && task.status === 'failed' && !stillBlocking) {
-      // Harte Grenze: eine Antwort setzt eine gescheiterte Aufgabe nicht fort, das tut nur bewusst "retry --force".
-      addNote(task, `Antwort auf ${id} erfasst; Fortsetzen nur mit "${brand.cli} retry ${task.id} --force"`);
-    } else if (task && task.status === 'needs-human' && !stillBlocking) {
-      if (q.budget && task.budget?.estimate) task.budget = rebaseBudget(task.budget, usedTokens(task), budgetOptions());
-      task.status = q.budget ? 'interrupted' : 'ready';
-      addNote(task, `Antwort auf ${id} erhalten, wieder bereit${q.budget ? ' (Zusatzbudget gesetzt)' : ''}`);
+    if (task && ['failed', 'needs-human'].includes(task.status) && !stillBlocking) {
+      const failed = task.status === 'failed';
+      if (failed) {
+        task.failures = 0;
+        task.needsForce = false;
+        task.lastFailureFingerprint = null;
+        task.attempts = 0;
+      }
+      if ((failed || q.budget) && task.budget?.estimate) task.budget = rebaseBudget(task.budget, usedTokens(task), budgetOptions());
+      task.status = task.lastAgent && task.sessions?.[task.lastAgent] ? 'interrupted' : 'ready';
+      scope?.add(task.id);
+      addNote(task, `Antwort auf ${id} erhalten, wieder bereit${failed || q.budget ? ' (Zähler/Budget erneuert)' : ''}`);
     }
     // Antwort auf eine bereits fertige Aufgabe: sonst setzt sie niemand mehr um.
     if (task && (task.status === DONE || task.archivedAt)) {
@@ -952,9 +972,9 @@ async function sendOrApply(cmd, args) {
   }
   reloadState();
   const message = await applyCommand(cmd, args);
-  if (['stop', 'clean'].includes(cmd)) await flushSourceActions();
+  if (['stop', 'clean'].includes(cmd) || (cmd === 'bulk' && ['stop', 'clean'].includes(args[0]))) await flushSourceActions();
   save();
-  if (['retry', 'answer'].includes(cmd) && !isRunner && !runnerAlive()) {
+  if ((['retry', 'answer'].includes(cmd) || (cmd === 'bulk' && args[0] === 'retry')) && !isRunner && !runnerAlive()) {
     if (config.autoStartRunner || args.includes('--start')) return `${message} ${spawnRunner()}`;
     return `${message} No runner running / Kein Runner läuft. Start: ${brand.cli} run (oder --start).`;
   }
@@ -989,7 +1009,7 @@ function stopCommand(taskId) {
 }
 
 // Arbeit sichern (Autosave-Commit + Push), Worktree freigeben, Status "stopped".
-function finalizeStop(task, agent, { budget = false } = {}) {
+function finalizeStop(task, agent, { budget = false, discard = false } = {}) {
   const wt = agent ? git.worktreePath(agent) : null;
   if (task.type === 'phase-test') {
     if (wt) removeLocalSecrets(wt);
@@ -1004,7 +1024,7 @@ function finalizeStop(task, agent, { budget = false } = {}) {
   task.assignedAgent = null;
   task.status = 'stopped';
   task.attempts = Math.max(0, (task.attempts || 1) - 1);
-  if (!budget) {
+  if (!budget && !discard && !cleanAfterStop.has(task.id)) {
     addNote(task, t('stop.note', { branch: task.branch }));
     queueSourceAction(task, 'stopped');
   }
@@ -1035,7 +1055,7 @@ function cleanCommand(taskId) {
       return t('stop.requested', { tasks: task.id });
     }
     if (isAlive(task.pid)) killTree(task.pid);
-    finalizeStop(task, task.assignedAgent);
+    finalizeStop(task, task.assignedAgent, { discard: true });
   }
   return cleanTask(task);
 }
@@ -1049,7 +1069,7 @@ function cleanTask(task) {
   }
   git.git(repoRoot, ['branch', '-D', branch], { check: false });
   git.git(repoRoot, ['push', config.remote, '--delete', branch], { check: false });
-  queueSourceAction(task, 'cleaned');
+  state.sourceActions = (state.sourceActions || []).filter((action) => action.taskId !== task.id || action.sending);
   state.tasks = state.tasks.filter((x) => x.id !== task.id);
   state.questions = state.questions.filter((q) => q.taskId !== task.id);
   state.testResults = state.testResults.filter((r) => r.taskId !== task.id);
@@ -1122,7 +1142,6 @@ function queueSourceAction(task, type, extra = {}) {
   const q = (state.sourceActions ||= []);
   const pendingStop = q.findIndex((a) => a.taskId === task.id && a.type === 'stopped' && !a.sending);
   if (type === 'resumed' && pendingStop >= 0) { q.splice(pendingStop, 1); return; } // Stopp nie gesendet: nichts zu tun
-  if (type === 'cleaned' && pendingStop >= 0) q.splice(pendingStop, 1);
   q.push({ id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, taskId: task.id, type, branch: task.branch, at: nowIso(), tries: 0, ...extra });
   log(t('source.pending', { task: task.id, action: type }));
 }
@@ -1149,6 +1168,8 @@ async function processSourceActions() {
 }
 
 async function executeSourceAction(next) {
+  // Discard legacy clean notifications without touching Jira.
+  if (next.type === 'cleaned') { dropAction(next.id); return true; }
   const rest = jiraRest();
   const agent = rest ? null : Object.keys(config.agents).find((n) => isAvailable(n));
   if (!rest && !agent) return false;
@@ -1269,10 +1290,13 @@ async function importTasks({ keys = [], jql = null, file = null, force = false }
     const fields = {
       title: it.title, epic: it.epic, description: it.description, acceptanceCriteria: it.acceptanceCriteria || [],
       domain: it.domain?.length ? it.domain : [''], dependsOn: it.dependsOn || [], preferredAgent: it.preferredAgent || null,
+      jiraSize: jiraSizeValue(it.jiraSize),
       resources: it.resources || [], size: ['S', 'M', 'L'].includes(it.size) ? it.size : 'M',
     };
     if (existing) {
+      existing.jiraSize = fields.jiraSize;
       if (['ready', 'blocked'].includes(existing.status)) {
+        if (existing.agentPinned) fields.preferredAgent = existing.preferredAgent;
         Object.assign(existing, fields);
         if (hasStoppedLabel(it.labels, brand) || it.labels?.includes(config.source.stoppedLabel)) existing.status = 'stopped';
         updated++;
@@ -1344,6 +1368,12 @@ async function cmdRun(args, { source = null } = {}) {
     task.pid = null;
     addNote(task, 'Orchestrator wurde neu gestartet');
   }
+  for (const task of state.tasks.filter((t) => t.status === 'interrupted' && t.lastAgent)) {
+    const wt = git.worktreePath(task.lastAgent);
+    if (fs.existsSync(wt) && git.currentBranch(wt) === task.branch) {
+      git.autosaveAndRelease(wt, task.branch, 'Neustart');
+    }
+  }
   for (const a of Object.values(state.agents)) Object.assign(a, { runningTask: null, pid: null });
   git.ensureIntegrationBranch();
   for (const [name, cfg] of Object.entries(config.agents)) if (agentEnabled(config.agents, state, name)) git.ensureWorktree(name);
@@ -1374,9 +1404,10 @@ async function cmdRun(args, { source = null } = {}) {
   } else if (source) {
     scope = new Set();
     while (!(await reimport())) await new Promise((r) => setTimeout(r, config.tickSeconds * 1000));
-    if (!scope.size) { log('Keine Aufgaben gefunden.'); process.exit(0); }
+    if (!scope.size && !state.tasks.some((t) => t.status === 'interrupted')) { log('Keine Aufgaben gefunden.'); process.exit(0); }
     log(`Auftrag: ${[...scope].join(', ')}`);
   }
+  if (scope) for (const task of state.tasks) if (task.status === 'interrupted') scope.add(task.id);
   log(`Orchestrator gestartet. Live-Bericht: ${link(reportFile)} · Startdauer ${((performance.now() - startupStarted) / 1000).toFixed(1)} s`);
 
   // Steuerbefehle (CLI/Web) sofort aufgreifen statt erst beim nächsten Takt.
@@ -1632,7 +1663,12 @@ Gegenstelle gesperrt: ${result.remoteReleased.join(', ')}` : ''}`;
           return { message: t('reload.waiting'), afterResponse: restart, onCancel: () => { restart.cancel(); reloadRequested = false; } };
         } catch (err) { reloadRequested = false; throw err; }
       }
-      const args = action === 'answer' ? [body.id, body.text] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
+      if (['stop', 'retry', 'clean'].includes(action) && body.tasks !== undefined) {
+        if (!Array.isArray(body.tasks) || !body.tasks.length || body.tasks.some((id) => typeof id !== 'string' || !id.trim())) throw new Error('Mindestens eine Aufgaben-ID angeben.');
+        if (action === 'clean' && body.confirm !== 'CLEAN') throw new Error('Bestätigung fehlt.');
+        return sendOrApply('bulk', [action, body.tasks]);
+      }
+      const args = action === 'answer'  ? [body.id, body.text] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
       if (action === 'usage-reset' && !Object.values(config.agents).some((a) => a.kind === body.family)) throw new Error('Unbekannte Agentenfamilie.');
       if (action === 'agent-enabled' && (!Object.hasOwn(config.agents, body.agent) || typeof body.enabled !== 'boolean')) throw new Error('Ungültiger Agent oder Schalterzustand.');
       if (action === 'archive' && (!Array.isArray(args) || !args.length || args.some((id) => typeof id !== 'string' || !id.trim()))) throw new Error('Mindestens eine Aufgaben-ID angeben.');
@@ -2276,7 +2312,7 @@ function printHelp(brand = DEFAULT_BRAND) {
     `  ${brand.cli} sync                        vorgemerkte Ticket-Aktualisierungen jetzt senden`,
     `  ${brand.cli} retry <TASK-ID> [--start]   gestoppte/gescheiterte Aufgabe fortsetzen`,
     `  ${brand.cli} stop [TASK-ID]              Agent abbrechen, Arbeit auf dem Branch sichern (ohne ID: alles, ${brand.name} endet)`,
-    `  ${brand.cli} clean <TASK-ID>             Aufgabe verwerfen: Branch löschen, Ticket auf To Do`,
+    `  ${brand.cli} clean <TASK-ID>             Aufgabe verwerfen: Branch löschen, Jira unverändert`,
     `  ${brand.cli} serve [--lan] [--no-open] [--detach]  Web-Oberfläche (auch ohne laufenden Auftrag; --detach: im Hintergrund, Protokoll in .ardai/serve.log)`,
     `  ${brand.cli} projects list|add <Repository> [Name]|remove <ID> Projekte verwalten`,
     `  ${brand.cli} agent-enabled <agent> on|off Agent aktivieren/deaktivieren (laufende Aufgabe abschließen)`,

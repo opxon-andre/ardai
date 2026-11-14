@@ -103,7 +103,7 @@ test('stop and resume retain legacy labels and mark imported tasks stopped', (t)
   assert.equal(hasStoppedLabel(['ardai:stopped']), true);
   assert.equal(hasStoppedLabel(['other']), false);
   assert.match(importPrompt({ keys: ['TASK-1'] }, 'out.json', config), /old:stopped/);
-  for (const type of ['cleaned', 'resumed']) {
+  for (const type of ['resumed']) {
     const prompt = sourceActionPrompt({ taskId: 'TASK-1', type, branch: 'task/TASK-1' }, config.source, makeT(), 'out.json');
     assert.match(prompt, /Remove all.*ardai:stopped.*old:stopped/);
   }

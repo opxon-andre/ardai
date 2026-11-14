@@ -134,3 +134,10 @@ test('review goes through In Progress when the ticket is still in To Do', async 
   assert.deepEqual(s.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/transitions')).map((c) => c.body.transition.id), ['11', '31']);
   s.server.close();
 });
+
+test('legacy clean actions never read or mutate Jira', async () => {
+  const client = new Proxy({}, { get() { throw new Error('Clean accessed Jira'); } });
+  await applyAction(client, { type: 'cleaned', taskId: 'T-1', branch: 'task/T-1' }, {
+    t() { throw new Error('Clean generated a Jira comment'); },
+  });
+});

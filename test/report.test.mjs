@@ -55,7 +55,7 @@ test('empty report renders a standalone file and fragment without network or UI 
   assert.match(html, /Keine aktiven Aufgaben/);
   assert.match(html, /Keine offenen Fragen/);
   assert.match(html, /Keine Testergebnisse zu aktiven Aufgaben/);
-  assert.doesNotMatch(html, /<script[^>]+src=|<link[^>]+href=|<button|<form/);
+  assert.doesNotMatch(html.replace(/<script>[\s\S]*?<\/script>/g, ''), /<script[^>]+src=|<link[^>]+href=|<button|<form/);
   const fragment = buildReportHtml({}, { fragmentOnly: true });
   assert.match(fragment, /<h1>/);
   assert.doesNotMatch(fragment, /<!doctype|<html|<script/);
@@ -90,8 +90,8 @@ test('task lists show newest additions first without changing scheduler order', 
   const before = structuredClone(state);
   for (const fragmentOnly of [true, false]) {
     const html = buildReportHtml(state, { fragmentOnly });
-    assert.ok(html.indexOf('<td>NEW</td>') < html.indexOf('<td>OLD</td>'));
-    assert.ok(html.indexOf('<td>ARCHIVE-NEW</td>') < html.indexOf('<td>ARCHIVE-OLD</td>'));
+    assert.ok(html.indexOf('<td class="task-ticket">NEW</td>') < html.indexOf('<td class="task-ticket">OLD</td>'));
+    assert.ok(html.indexOf('<td class="task-ticket">ARCHIVE-NEW</td>') < html.indexOf('<td class="task-ticket">ARCHIVE-OLD</td>'));
   }
   assert.deepEqual(state, before);
 });
@@ -102,11 +102,13 @@ test('bulk archive selection is available only for eligible active tasks in the 
   const html = buildReportHtml(state, { fragmentOnly: true, ui: { t: makeT('en') } });
   assert.match(html, /data-action="archive-selected" disabled>Archive selected/);
   assert.match(html, /data-archive-all/);
-  assert.deepEqual([...html.matchAll(/data-archive-task="([^"]+)"/g)].map((m) => m[1]), ['failed', 'stopped', 'done']);
+  assert.deepEqual([...html.matchAll(/data-archive-task="([^"]+)"/g)].map((m) => m[1]), ['interrupted', 'needs-human', 'running', 'ready', 'failed', 'stopped', 'done']);
   const staticHtml = buildReportHtml(state, { fragmentOnly: true });
   assert.doesNotMatch(staticHtml, /data-archive-task|data-archive-all|archive-selected/);
   const runningHtml = buildReportHtml({ tasks: [{ id: 'busy', status: 'running' }] }, { fragmentOnly: true, ui: { t: makeT('de') } });
-  assert.doesNotMatch(runningHtml, /data-archive-task|data-archive-all|archive-selected/);
+  assert.match(runningHtml, /data-bulk-actions="stop clean"/);
+  assert.match(runningHtml, /data-action="retry-selected" disabled/);
+  assert.match(html, /id="sec-questions"/);
 });
 
 test('live report offers reload and indicates a pending restart', () => {
@@ -182,4 +184,19 @@ test('each agent switch precedes its name and reflects its persisted state', () 
   assert.match(html, /data-agent-enabled="codex"[^>]*(?<!checked)><span class="switch"[^>]*><\/span><strong>codex<\/strong>/);
   assert.match(html, /data-agent-enabled="codex2"[^>]* checked><span class="switch"[^>]*><\/span><strong>codex2<\/strong>/);
   assert.match(html, /deaktiviert nach dieser Aufgabe/);
+});
+
+test('Size between title and Epic displays the actual Jira value, never the inferred estimate', () => {
+  const state = { tasks: [
+    { id: 'SIZE-1', title: 'First', status: 'ready', size: 'M', jiraSize: 'XL', epic: 'EPIC-1' },
+    { id: 'SIZE-2', title: 'Missing', status: 'ready', size: 'L', epic: 'EPIC-2' },
+    { id: 'SIZE-3', title: 'Empty', status: 'ready', size: 'S', jiraSize: '  ', epic: 'EPIC-3' },
+    { id: 'SIZE-4', title: 'Escaped', status: 'done', jiraSize: '<XL>', archivedAt: '2026-01-01', epic: 'EPIC-4' },
+  ] };
+  const html = buildReportHtml(state, { fragmentOnly: true });
+  assert.match(html, /<th>Titel<\/th><th>Size<\/th><th>Epic<\/th>/);
+  assert.match(html, /<td>XL<\/td><td>EPIC-1<\/td>/);
+  assert.match(html, /<td>-<\/td><td>EPIC-2<\/td>/);
+  assert.match(html, /<td>-<\/td><td>EPIC-3<\/td>/);
+  assert.match(html, /<td>&lt;XL&gt;<\/td><td>EPIC-4<\/td>/);
 });

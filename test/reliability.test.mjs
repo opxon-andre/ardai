@@ -52,7 +52,7 @@ test('patch applies all fields atomically, rejects cycles and protects running t
   const task = { id: 'A', status: 'ready', domain: ['old/'], dependsOn: ['B'] };
   const tasks = [task, { id: 'B' }, { id: 'C' }];
   assert.equal(patchTask(task, ['--epic', 'E', '--domain', '+new/', '--domain', '-old/', '--note', 'note', '--agent', 'codex', '--depends', '-B', '--depends', '+C', '--size', 'S'], tasks, agents), 'note');
-  assert.deepEqual(task, { id: 'A', status: 'ready', domain: ['new/'], dependsOn: ['C'], epic: 'E', preferredAgent: 'codex', size: 'S' });
+  assert.deepEqual(task, { id: 'A', status: 'ready', domain: ['new/'], dependsOn: ['C'], epic: 'E', preferredAgent: 'codex', agentPinned: true, size: 'S' });
   for (const args of [['--size', 'XL'], ['--agent', 'other'], ['--depends', '+A'], ['--depends', '+missing'], ['--domain', '-new/'], ['--note'], ['--unknown', 'value'], []]) {
     const before = structuredClone(task);
     assert.throws(() => patchTask(task, args, tasks, agents));
@@ -207,8 +207,13 @@ test('work resolves known local IDs in a real runner and consumes inbox patches'
 for (const command of ['retry', 'answer']) {
   for (const mode of ['--start', 'autoStartRunner']) {
     test(`${command} starts an unscoped background runner with ${mode}`, async (t) => {
-      const f = fixture(t, { tickSeconds: 0.1, autoStartRunner: mode === 'autoStartRunner' });
+      const f = fixture(t, { tickSeconds: 0.1, autoStartRunner: mode === 'autoStartRunner', ui: { enabled: false } });
       initGit(f.root);
+      if (command === 'answer') {
+        Object.assign(f.state.tasks[0], { failures: 2, needsForce: true });
+        Object.assign(f.state.questions[0], { taskId: 'ARDAI-A1', blocking: true });
+        f.write();
+      }
       const lock = path.join(f.runtime, 'run.lock');
       let pid;
       t.after(() => { if (pid) { try { process.kill(pid); } catch {} } });
@@ -218,6 +223,10 @@ for (const command of ['retry', 'answer']) {
       success(r);
       await until(() => fs.existsSync(lock), 'Background runner did not acquire lock');
       pid = Number(fs.readFileSync(lock, 'utf8'));
+      if (command === 'answer') {
+        assert.equal(f.read().tasks[0].status, 'ready');
+        assert.equal(f.read().tasks[0].needsForce, false);
+      }
       await until(() => fs.readFileSync(path.join(f.runtime, 'runner.log'), 'utf8').includes('Orchestrator gestartet'), 'Background runner did not initialize');
       assert.doesNotMatch(fs.readFileSync(path.join(f.runtime, 'runner.log'), 'utf8'), /Auftrag:/);
       success(run(f.root, 'patch', 'ARDAI-A1', '--note', 'background edit'));
@@ -568,4 +577,175 @@ test('agent switch drains a running task, persists and resumes queued work throu
     fs.writeFileSync(gate, 'finish'); child.kill();
     await until(() => child.exitCode !== null || child.signalCode !== null, 'Runner did not exit');
   }
+});
+
+test('answers resume failed work only after all blocking questions are answered and reset failure limits', (t) => {
+  const f = fixture(t);
+  Object.assign(f.state.tasks[0], { failures: 2, needsForce: true, lastFailureFingerprint: 'old', attempts: 4,
+    lastAgent: 'codex', sessions: { codex: 'session' }, budget: { estimate: 100, hardLimit: 200, graceLimit: 250 } });
+  f.state.questions = ['Q1', 'Q2'].map((id) => ({ id, taskId: 'ARDAI-A1', blocking: true }));
+  f.write();
+  success(run(f.root, 'answer', 'Q1', 'use the existing API'));
+  assert.equal(f.read().tasks[0].status, 'failed');
+  success(run(f.root, 'answer', 'Q2', 'continue'));
+  const task = f.read().tasks[0];
+  assert.equal(task.status, 'interrupted');
+  assert.equal(task.failures, 0);
+  assert.equal(task.needsForce, false);
+  assert.equal(task.lastFailureFingerprint, null);
+  assert.equal(task.attempts, 0);
+  assert.ok(task.budget.rebasedAt);
+});
+
+test('an explicit agent patch survives reimport', (t) => {
+  const f = fixture(t);
+  f.state.tasks[0].status = 'ready';
+  f.write();
+  success(run(f.root, 'patch', 'ARDAI-A1', '--agent', 'claude'));
+  const file = path.join(f.root, 'tasks.json');
+  fs.writeFileSync(file, JSON.stringify([{ ...f.state.tasks[0], preferredAgent: 'codex' }]));
+  success(run(f.root, 'import', '--file', file));
+  assert.equal(f.read().tasks[0].preferredAgent, 'claude');
+  assert.equal(f.read().tasks[0].agentPinned, true);
+});
+
+test('work resumes an interrupted task outside its import scope and releases its old worktree', async (t) => {
+  const f = fixture(t);
+  initGit(f.root);
+  const marker = path.join(f.root, 'resumed');
+  const mock = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.ORCHESTRATOR_AGENT); process.stdin.resume(); process.exitCode = 1;`;
+  fs.writeFileSync(path.join(f.root, CONFIG_NAME), JSON.stringify({ runtimeDir: 'runtime', worktreeRoot: 'worktrees',
+    tickSeconds: 0.05, maxAttempts: 1, checkpointMinutes: 0, budget: { enabled: false },
+    agents: { claude: { enabled: true, command: process.execPath, commandPrefix: ['-e', mock, '--'], args: [] },
+      codex: { enabled: false } } }));
+  for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.invalid'], ['commit.gpgsign', 'false']]) {
+    success(spawnSync('git', ['-C', f.root, 'config', key, value], { encoding: 'utf8' }));
+  }
+  const old = path.join(f.root, 'worktrees', 'codex');
+  success(spawnSync('git', ['-C', f.root, 'worktree', 'add', '-b', 'task/resume', old, 'main'], { encoding: 'utf8' }));
+  fs.writeFileSync(path.join(old, 'unfinished.txt'), 'preserve this');
+  Object.assign(f.state.tasks[0], { status: 'interrupted', branch: 'task/resume', lastAgent: 'codex', preferredAgent: 'claude', agentPinned: true });
+  f.write();
+  const env = { ...process.env };
+  delete env.ORCHESTRATOR_CONFIG;
+  const child = spawn(process.execPath, [cli, 'work', 'X-FIX-1', '--no-ui'], { cwd: f.root, env, windowsHide: true });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  try {
+    await until(() => fs.existsSync(marker), 'Interrupted task did not resume').catch((error) => { throw new Error(error.message + "\n" + output); });
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'claude');
+    assert.equal(fs.readFileSync(path.join(f.root, 'worktrees', 'claude', 'unfinished.txt'), 'utf8'), 'preserve this');
+  } finally {
+    child.kill();
+    await until(() => child.exitCode !== null || child.signalCode !== null, 'Fixture runner did not exit');
+  }
+});
+
+test('a positive budget review automatically resumes the interrupted agent', async (t) => {
+  const f = fixture(t);
+  initGit(f.root);
+  const marker = path.join(f.root, 'budget-first-run');
+  const resumed = path.join(f.root, 'budget-resumed');
+  const mock = `const fs = require('node:fs'); process.stdin.resume();
+    if (process.env.ORCHESTRATOR_AGENT === 'codex') {
+      console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({finishable:true,reason:'only final checks remain'})}}));
+      console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}}));
+    } else if (fs.existsSync(${JSON.stringify(marker)})) {
+      fs.writeFileSync(${JSON.stringify(resumed)}, 'yes'); process.exitCode = 1;
+    } else {
+      fs.writeFileSync(${JSON.stringify(marker)}, 'yes');
+      console.log(JSON.stringify({type:'system',session_id:'budget-session'}));
+      console.log(JSON.stringify({type:'assistant',message:{id:'usage',usage:{input_tokens:250}}}));
+      setInterval(() => {}, 1000);
+    }`;
+  const agent = { enabled: true, command: process.execPath, commandPrefix: ['-e', mock, '--'], args: [] };
+  fs.writeFileSync(path.join(f.root, CONFIG_NAME), JSON.stringify({ runtimeDir: 'runtime', worktreeRoot: 'worktrees',
+    tickSeconds: 0.05, maxAttempts: 1, checkpointMinutes: 0,
+    agents: { claude: agent, codex: { ...agent, args: ['exec'], sessionsDir: path.join(f.root, 'sessions') }, codex2: { enabled: false } } }));
+  Object.assign(f.state.tasks[0], { status: 'ready', branch: 'task/budget', preferredAgent: 'claude', agentPinned: true,
+    budget: { estimate: 100, hardLimit: 200, graceLimit: 1000 } });
+  f.write();
+  const env = { ...process.env };
+  delete env.ORCHESTRATOR_CONFIG;
+  const child = spawn(process.execPath, [cli, 'work', 'ARDAI-A1', '--no-ui'], { cwd: f.root, env, windowsHide: true });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  try {
+    await until(() => fs.existsSync(resumed), 'Positive budget verdict did not resume task').catch((error) => { throw new Error(error.message + "\n" + output); });
+    assert.equal(f.read().tasks[0].budget.extended, true);
+  } finally {
+    child.kill();
+    await until(() => child.exitCode !== null || child.signalCode !== null, 'Fixture runner did not exit');
+  }
+});
+
+test('resumed sessions receive the human answers alongside the current task scope', () => {
+  const prompt = resumePrompt({ id: 'A', domain: ['src/'], notes: ['finish checks'] }, '', 'ardai', [
+    { question: 'Which API?', answer: 'Use the existing API' },
+  ]);
+  assert.match(prompt, /Which API\?/);
+  assert.match(prompt, /Use the existing API/);
+  assert.match(prompt, /src\//);
+});
+
+test('bulk resume API skips unstarted and completed tickets and requires clean confirmation', async (t) => {
+  const f = fixture(t, { ui: { port: 47569 } });
+  Object.assign(f.state.tasks[0], { lastAgent: 'codex', attempts: 1, needsForce: true, failures: 2 });
+  f.state.tasks.push({ id: 'NEW', status: 'stopped', domain: ['new/'], jira: false });
+  f.write();
+  const env = { ...process.env }; delete env.ORCHESTRATOR_CONFIG;
+  const child = spawn(process.execPath, [cli, 'serve', '--no-open'], { cwd: f.root, env, windowsHide: true });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  try {
+    await until(() => /http:\/\/127\.0\.0\.1:\d+\/\?t=/.test(output), 'UI did not start');
+    const url = new URL(output.match(/http:\/\/127\.0\.0\.1:\d+\/\?t=[A-Za-z0-9_-]+/)[0]);
+    const post = (action, body) => fetch(new URL('/api/' + action, url), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Orchestrator-Token': url.searchParams.get('t') }, body: JSON.stringify(body),
+    });
+    assert.equal((await post('clean', { tasks: ['NEW'] })).status, 400);
+    const response = await post('retry', { tasks: ['ARDAI-A1', 'X-FIX-1', 'NEW', 'missing'] });
+    assert.equal(response.status, 200);
+    assert.match((await response.json()).message, /NEW: übersprungen/);
+    assert.deepEqual(f.read().tasks.map((task) => task.status), ['ready', 'done', 'stopped']);
+    assert.equal(f.read().tasks[0].needsForce, false);
+  } finally {
+    child.kill();
+    await until(() => child.exitCode !== null || child.signalCode !== null, 'UI did not stop');
+  }
+});
+
+test('clean removes an unstarted task without queueing Jira updates, including pending old notifications', (t) => {
+  const f = fixture(t);
+  initGit(f.root);
+  Object.assign(f.state.tasks[0], { id: 'ARDAI-1', status: 'ready', branch: 'task/ARDAI-1', jira: true });
+  f.state.sourceActions = ['stopped', 'cleaned', 'started'].map((type) => ({ id: type, taskId: 'ARDAI-1', type }));
+  f.write();
+  success(run(f.root, 'clean', 'ARDAI-1'));
+  const saved = f.read();
+  assert.equal(saved.tasks.some((task) => task.id === 'ARDAI-1'), false);
+  assert.deepEqual(saved.sourceActions, []);
+});
+
+test('import preserves Jira Size separately and refreshes it even on started tasks', (t) => {
+  const f = fixture(t);
+  const file = path.join(f.root, 'tasks.json');
+  fs.writeFileSync(file, JSON.stringify([
+    { id: 'ARDAI-A1', jiraSize: { value: 'XL' }, size: 'S' },
+    { id: 'NEW-SIZE', jiraSize: 'Large', size: 'S' },
+    { id: 'NO-SIZE', size: 'L' },
+  ]));
+  success(run(f.root, 'import', '--file', file));
+  let saved = f.read();
+  assert.equal(saved.tasks[0].jiraSize, 'XL');
+  assert.equal(saved.tasks[0].status, 'failed');
+  assert.equal(saved.tasks.find((x) => x.id === 'NEW-SIZE').size, 'S');
+  assert.equal(saved.tasks.find((x) => x.id === 'NEW-SIZE').jiraSize, 'Large');
+  assert.equal(saved.tasks.find((x) => x.id === 'NO-SIZE').jiraSize, null);
+  fs.writeFileSync(file, JSON.stringify([{ id: 'ARDAI-A1', jiraSize: '' }]));
+  success(run(f.root, 'import', '--file', file));
+  assert.equal(f.read().tasks[0].jiraSize, null);
 });

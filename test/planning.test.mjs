@@ -114,3 +114,11 @@ test('phase tests: environment overrides the config, default is on, invalid valu
   assert.equal(phaseTestsEnabled({}, { ARDAI_PHASE_TESTS: '' }), true, 'empty (compose placeholder) means: use the config');
   assert.throws(() => phaseTestsEnabled({}, { ARDAI_PHASE_TESTS: 'maybe' }), /on or off/);
 });
+
+test('an explicit agent patch reserves interrupted work even when the agent is busy or unavailable', () => {
+  const pinned = task('pinned', { status: 'interrupted', preferredAgent: 'claude', agentPinned: true, lastAgent: 'codex' });
+  for (const options of [{ busyAgents: new Set(['claude']) }, { isAvailable: () => false }]) {
+    assert.equal(select([pinned], options), null);
+    assert.equal(selectTask('claude', [pinned], agents, options), pinned);
+  }
+});

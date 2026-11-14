@@ -125,7 +125,9 @@ ardai ack Q2
 
 By default retry/answer only save changes when no runner exists. `--start` or
 `autoStartRunner: true` starts a background runner for the **whole state**.
-A running work runner includes resumed tasks in its scope.
+A running work runner includes tasks resumed through answers or retry in its scope. Interrupted tasks are scheduled again after runner restart or a positive budget review.
+Answers that clear the remaining blocking questions resume failed tasks with reset failure counters and a renewed budget.
+An explicit `patch <ID> --agent claude|codex` reserves the task for that agent, including while busy or unavailable, and survives reimport.
 Answers to completed/archived tasks create follow-ups `<root-ID>-N<n>`;
 `answer Q1 "..." --domain +extra/path/` adds scope only to that follow-up.
 The root counter and existing suffixes prevent reuse of follow-up numbers.
@@ -293,7 +295,7 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `source.cloudId` | `""` | Atlassian cloud ID supplied to agent MCP prompts; set per project. |
 | `source.maxConcurrency` | `4` | Simultaneous REST ticket actions (1–32); actions within one ticket remain ordered. MCP fallback remains sequential. |
 | `source.requestTimeoutSeconds` | `45` | Deadline for each HTTP request including its response body (1–300 seconds). |
-| `source.todoStatus` | `"To Do"` | Jira status used by clean. |
+| `source.todoStatus` | `"To Do"` | Legacy setting; clean does not change Jira. |
 | `worktreeRoot` | `"../ardai-worktrees-{project}"` | Worktree parent directory, resolved from project root; `{project}` expands to a repository-specific name and ID. Existing legacy worktrees are reused. |
 | `integrationBranch` | `"integration"` | Automatic merge target; must differ from main for safe operation. |
 | `baseBranch` | `"main"` | Initial branch for creating integration. |
@@ -309,7 +311,7 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `ollama.timeoutSeconds` | `60` | Timeout per request; on expiry the template text is used. |
 | `autoStartRunner` | `false` | Allow retry/answer to start a background run for the entire state; --start overrides per call. |
 | `maxRunMinutes` | `120` | Agent run timeout in minutes; timeout interrupts task. |
-| `maxAttempts` | `2` | Hard limit of failures per task before failed and a blocking question; quota outages do not count. Answers and a plain retry do not reset it, only `retry --force` by a human. The same failure on an unchanged branch content fails at once. |
+| `maxAttempts` | `2` | Hard limit of failures per task before failed and a blocking question; quota outages do not count. Once all blocking questions have answers, answering resumes the task with reset failure counters and a renewed budget. Alternatively, use `retry --force`. The same failure on an unchanged branch content fails at once. |
 | `quality` | object (see child fields) | Optional quality card on the status page, read from a summary file the project writes (schema 1: coverage, findings, gate, links). |
 | `quality.summaryFile` | `null` | Repo-relative path of the quality summary JSON; null hides the card. Plain file names in its links (e.g. `report_url: "semgrep-report.html"`) are served over HTTP as `/reports/<file>` from the same folder (token required, works with any `ARDAI_UI_HOST`). |
 | `budget` | object (see child fields) | Token budget per task: an estimate from the moving average of recent finished tasks of the same size, a hard limit, and a review before any extension. |
@@ -380,7 +382,7 @@ These are optional runtime/loader settings not present in the raw default config
 | `source.tokenFile` | `""` | Git-ignored file (relative, absolute or `~/…`) with the Atlassian API token (env `ARDAI_JIRA_TOKEN`); never shown to agents. |
 | `source.inProgressStatus` | `"In Progress"` | Status set when work starts (REST only). |
 | `source.reviewStatus` | `"In Review"` | Status set after a successful merge, with a comment (REST only). |
-| `source.todoStatus` | `"To Do"` | Status set by clean (REST). |
+| `source.todoStatus` | `"To Do"` | Legacy setting; clean does not change Jira. |
 | `source.failedLabel` | `"AC:Issue"` | Label added when a task is given up (REST only). |
 | `codeGraph.python` | `unset` | Python executable with code_review_graph installed; %VARIABLE% supported. Builds/updates per worktree, adds MCP with auto-watch. |
 | `contextDocs[].path` | `unset` | Project-relative document reference; agent is instructed to read it. |
@@ -451,7 +453,7 @@ to make the button available.
 
 `stop <ID>` kills the process tree, attempts autosave/push and leaves stopped work awaiting retry;
 `stop` stops all agents and the runner. `clean <ID>` deletes local/remote task branches and
-task questions/results, and queues Jira To Do; integrated tasks cannot be cleaned.
+task questions/results without changing Jira; integrated tasks cannot be cleaned.
 Each agent has an enable switch before its name. Switching it off lets the current task finish and prevents new work. Switching it on returns the agent to the existing scheduler, including quota and dependency checks. The setting survives restarts and overrides `agents.<name>.enabled`. CLI: `ardai agent-enabled <agent> on|off`.
 
 `archive`/`unarchive` hide/show records. `overage codex on|off` (also claude) changes paid

@@ -219,3 +219,61 @@ test('agent switches submit the individual agent and boolean state', async () =>
     { url: 'api/agent-enabled', body: { agent: 'codex2', enabled: true } },
   ]);
 });
+
+test('task details clamp and expand text, keep actions, close and restore focus', () => {
+  function element(cls = '', text = '') {
+    return { textContent: text, innerHTML: '', children: [], attrs: {}, events: {},
+      classList: { contains: (name) => cls.split(' ').includes(name) },
+      setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; },
+      addEventListener(k, fn) { this.events[k] = fn; },
+      appendChild(el) { this.children.push(el); }, querySelector() { return null; },
+      cloneNode() { return this; }, focus() { this.focused = true; }, remove() { this.removed = true; },
+    };
+  }
+  const opener = element('', 'Very long title <safe>');
+  const note = element('task-note', 'Long note\n'.repeat(12));
+  const actions = element('actions'); actions.children = [element('', 'Retry')];
+  const ticket = element('task-ticket', 'TASK-1'); ticket.innerHTML = 'TASK-1';
+  const row = element();
+  row.cells = [ticket, element('task-title'), note, actions];
+  row.querySelector = () => opener;
+  row.closest = () => ({ querySelectorAll: () => ['Ticket', 'Titel', 'Letzte Notiz', 'Actions'].map((x) => element('', x)) });
+  let dialog;
+  const title = element(), body = element(), buttons = element(), close = element();
+  title.attrs['aria-expanded'] = 'false';
+  const document = {
+    querySelector: () => null,
+    querySelectorAll: (q) => q === '.task-row' ? [row] : [],
+    getElementById: () => null,
+    body: element(), addEventListener() {},
+    createElement(tag) {
+      const el = element();
+      if (tag === 'dialog') {
+        dialog = el;
+        el.querySelector = (q) => ({ '.task-detail-title': title, '.task-detail-body': body,
+          '.task-detail-actions': buttons, '.task-detail-close': close })[q];
+        el.showModal = () => { el.open = true; };
+        el.close = () => { el.open = false; el.events.close(); };
+      }
+      return el;
+    },
+  };
+  vm.runInNewContext(UI_SCRIPT, {
+    document, window: { ORCHESTRATOR: {} }, localStorage: { getItem: () => null },
+    setInterval() {}, setTimeout() {}, clearTimeout() {},
+  });
+  opener.events.click();
+  assert.equal(dialog.open, true);
+  assert.equal(title.textContent, opener.textContent);
+  assert.equal(title.attrs['aria-expanded'], 'false');
+  title.events.click(); assert.equal(title.attrs['aria-expanded'], 'true');
+  title.events.click(); assert.equal(title.attrs['aria-expanded'], 'false');
+  const noteButton = body.children[1].children[1];
+  assert.equal(noteButton.textContent, note.textContent);
+  noteButton.events.click(); assert.equal(noteButton.attrs['aria-expanded'], 'true');
+  noteButton.events.click(); assert.equal(noteButton.attrs['aria-expanded'], 'false');
+  assert.equal(buttons.children[0], actions.children[0]);
+  close.events.click();
+  assert.equal(dialog.removed, true);
+  assert.equal(opener.focused, true);
+});

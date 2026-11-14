@@ -111,6 +111,7 @@ Beispiel für eine lokale Aufgabendatei (importiert wird ein Array):
 `patch` unterstützt `--epic`, `--agent claude|codex`, `--size S|M|L`, `--note`
 sowie wiederholbare `--domain +pfad/-pfad` und `--depends +ID/-ID`.
 Abhängigkeiten müssen existieren; Zyklen und leere Domains werden abgelehnt.
+`--agent` bindet die Aufgabe an diesen Agenten, auch wenn er beschäftigt oder nicht verfügbar ist; erneute Imports erhalten diese Zuweisung.
 Bei laufenden Aufgaben ist nur `--note` erlaubt. Vor Scope-Änderungen die Aufgabe stoppen.
 Ein aktiver Runner besitzt den State; CLI-Änderungen laufen über `inbox.jsonl`.
 Ohne Runner wirken sie direkt. Patch startet keinen Runner.
@@ -127,7 +128,7 @@ ardai ack Q2
 
 retry/answer speichern ohne laufenden Runner standardmäßig nur Änderungen.
 `--start` oder `autoStartRunner: true` starten einen Hintergrund-Runner für den **gesamten State**.
-Ein laufender work-Runner nimmt wiederaufgenommene Aufgaben in seinen Umfang auf.
+Ein laufender work-Runner nimmt durch Antworten oder retry wiederaufgenommene Aufgaben in seinen Umfang auf. Unterbrochene Aufgaben werden beim Runner-Neustart und nach positivem Budget-Urteil automatisch weiter eingeplant.
 Antworten auf fertige/archivierte Aufgaben erzeugen Nachträge `<Ursprungs-ID>-N<n>`;
 `answer Q1 "..." --domain +extra/pfad/` erweitert nur diesen Nachtrag.
 Ursprungszähler und vorhandene Suffixe verhindern die erneute Vergabe alter Nummern.
@@ -296,7 +297,7 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `source.cloudId` | `""` | Atlassian-Cloud-ID für Agenten-MCP-Prompts; pro Projekt setzen. |
 | `source.maxConcurrency` | `4` | Gleichzeitige REST-Ticketaktionen (1–32); Aktionen desselben Tickets bleiben geordnet. MCP-Fallback bleibt sequenziell. |
 | `source.requestTimeoutSeconds` | `45` | Zeitlimit je HTTP-Aufruf einschließlich Antwortinhalt (1–300 Sekunden). |
-| `source.todoStatus` | `"To Do"` | Jira-Zielstatus für clean. |
+| `source.todoStatus` | `"To Do"` | Legacy-Einstellung; clean verändert Jira nicht. |
 | `worktreeRoot` | `"../ardai-worktrees-{project}"` | Übergeordnetes Worktree-Verzeichnis, ab Projektwurzel aufgelöst; `{project}` wird durch Repository-Name und ID ersetzt. Vorhandene alte Worktrees werden weiterverwendet. |
 | `integrationBranch` | `"integration"` | Automatisches Merge-Ziel; für sicheren Betrieb von main getrennt halten. |
 | `baseBranch` | `"main"` | Ausgangsbranch zum Anlegen von integration. |
@@ -312,7 +313,7 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `ollama.timeoutSeconds` | `60` | Timeout je Anfrage; danach gilt der Vorlagentext. |
 | `autoStartRunner` | `false` | retry/answer dürfen einen Hintergrundlauf für den gesamten State starten; --start erlaubt es pro Aufruf. |
 | `maxRunMinutes` | `120` | Agenten-Laufzeitlimit in Minuten; Timeout unterbricht die Aufgabe. |
-| `maxAttempts` | `2` | Harte Fehlschlaggrenze je Aufgabe vor failed und blockierender Frage; Kontingent-Outages zählen nicht. Antworten und ein einfaches retry setzen sie nicht zurück, nur `retry --force` durch den Menschen. Derselbe Fehler auf unverändertem Branch-Inhalt führt sofort zu failed. |
+| `maxAttempts` | `2` | Harte Fehlschlaggrenze je Aufgabe vor failed und blockierender Frage; Kontingent-Outages zählen nicht. Sind alle blockierenden Fragen beantwortet, setzt eine Antwort die Aufgabe mit zurückgesetztem Fehlschlagzähler und erneuertem Budget fort. Alternativ: `retry --force`. Derselbe Fehler auf unverändertem Branch-Inhalt führt sofort zu failed. |
 | `quality` | Objekt (siehe Kindfelder) | Optionale Qualitätskachel auf der Statusseite, gelesen aus einer Zusammenfassungsdatei, die das Projekt schreibt (Schema 1: Coverage, Befunde, Gate, Links). |
 | `quality.summaryFile` | `null` | Repo-relativer Pfad der Qualitäts-Zusammenfassung (JSON); null blendet die Kachel aus. Einfache Dateinamen in den Links (z. B. `report_url: "semgrep-report.html"`) werden per HTTP als `/reports/<Datei>` aus demselben Ordner ausgeliefert (Token nötig, funktioniert mit jedem `ARDAI_UI_HOST`). |
 | `budget` | Objekt (siehe Kindfelder) | Token-Budget je Aufgabe: Schätzung aus dem gleitenden Durchschnitt der letzten fertigen Aufgaben gleicher Größe, harte Grenze und Prüfung vor jeder Verlängerung. |
@@ -383,7 +384,7 @@ Optionale Laufzeit-/Loader-Einstellungen außerhalb der rohen Default-Config:
 | `source.tokenFile` | `""` | Gitignorierte Datei (relativ, absolut oder mit `~/`) mit dem Atlassian-API-Token (Env `ARDAI_JIRA_TOKEN`); Agenten sehen ihn nie. |
 | `source.inProgressStatus` | `"In Progress"` | Status beim Start der Arbeit (nur REST). |
 | `source.reviewStatus` | `"In Review"` | Status nach erfolgreichem Merge, mit Kommentar (nur REST). |
-| `source.todoStatus` | `"To Do"` | Status bei clean (REST). |
+| `source.todoStatus` | `"To Do"` | Legacy-Einstellung; clean verändert Jira nicht. |
 | `source.failedLabel` | `"AC:Issue"` | Label, wenn eine Aufgabe aufgegeben wird (nur REST). |
 | `codeGraph.python` | `unset` | Python-Programm mit installiertem code_review_graph; %VARIABLE% möglich. Build/Update je Worktree, MCP mit auto-watch. |
 | `contextDocs[].path` | `unset` | Projektrelative Dokumentreferenz; Agent erhält Leseauftrag. |
@@ -451,7 +452,7 @@ damit der Button erscheint.
 
 `stop <ID>` beendet den Prozessbaum, versucht Autosave/Push und lässt stopped bis retry bestehen;
 `stop` beendet alle Agenten und den Runner. `clean <ID>` löscht lokale/Remote-Task-Branches,
-Fragen und Testergebnisse und merkt Jira To Do vor; integrierte Aufgaben sind davon ausgeschlossen.
+Fragen und Testergebnisse, ohne Jira zu verändern; integrierte Aufgaben sind davon ausgeschlossen.
 Jeder Agent hat vor seinem Namen einen eigenen Aktivierungsschalter. Beim Ausschalten beendet er die laufende Aufgabe und startet keine neue. Beim Einschalten nimmt die bestehende Aufgabenvergabe ihn wieder auf; Kontingent- und Abhängigkeitsprüfungen gelten weiterhin. Der Zustand bleibt über Neustarts erhalten und hat Vorrang vor `agents.<name>.enabled`. Per CLI: `ardai agent-enabled <agent> on|off`.
 
 `archive`/`unarchive` verbergen/zeigen Einträge. `overage codex on|off` (auch claude) schaltet
