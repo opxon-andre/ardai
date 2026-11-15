@@ -188,3 +188,15 @@ test('the page script is syntactically valid JavaScript (a bad escape in the tem
   assert.match(html, /instance-probe/);
   assert.match(html, /instance-add/);
 });
+
+test('updating a legacy remote registry preserves entries and moves only the registry path', (t) => {
+  const { dir, git, first } = gitSetup();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(first, 'ardai.instances.json'), JSON.stringify({ version: 1, instances: [{ id: 'old', name: 'Old', url: 'https://old.example' }] }));
+  git(first, 'add', 'ardai.instances.json'); git(first, 'commit', '-m', 'legacy registry'); git(first, 'push', 'origin', 'main');
+  commitInstances({ repoRoot: first, cacheFile: path.join(dir, 'cache.json'), remote: 'origin', branch: 'main', change: (list) => withInstance(list, { name: 'New', url: 'https://new.example' }), message: 'add new' });
+  const current = JSON.parse(git(first, 'show', 'origin/main:.ardai/ardai.instances.json').stdout);
+  assert.deepEqual(current.instances.map((entry) => entry.id), ['old', 'new']);
+  assert.equal(sh('git', ['-C', first, 'cat-file', '-e', 'origin/main:ardai.instances.json'], { check: false }).code !== 0, true);
+  assert.ok(fs.existsSync(path.join(first, 'ardai.instances.json')), 'working copy remains unchanged until the user updates it');
+});

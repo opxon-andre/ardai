@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDataDirectory, existingDataFile } from './lib/project-layout.mjs';
+import { loadManagedEnvironment } from './lib/setup-managed.mjs';
 import { CentralMonitor, monitorActions } from './lib/central.mjs';
 import { jiraSizeValue } from './lib/task-size.mjs';
 import { canBulkAction } from './lib/task-actions.mjs';
@@ -64,7 +66,7 @@ function printActivity(agent, taskId, a) {
 }
 
 let envFileUsed = null;
-try { envFileUsed = loadEnvironment(); agentNice(); } catch (err) { console.error(err.message); process.exit(1); }
+try { loadManagedEnvironment(); envFileUsed = loadEnvironment(); agentNice(); } catch (err) { console.error(err.message); process.exit(1); }
 const [cmd, ...args] = process.argv.slice(2);
 if (!cmd || ['help', '--help', '-h'].includes(cmd)) {
   let brand = loadToolBrand();
@@ -93,6 +95,13 @@ if (cmd === 'projects') {
 if (cmd === 'step' || cmd === 'handoff') {
   const { run } = await import('./lib/handoff.mjs');
   process.exit(run(cmd, args));
+}
+if (cmd === 'migrate-layout') {
+  try {
+    const { migrateProjectLayout } = await import('./lib/project-migration.mjs');
+    console.log(JSON.stringify(migrateProjectLayout({ dryRun: args.includes('--dry-run') }), null, 2));
+  } catch (error) { console.error(error.message); process.exit(1); }
+  process.exit(0);
 }
 let project;
 try { project = loadProject({ init: cmd === 'init' }); }
@@ -304,8 +313,10 @@ async function startTask(agent, task) {
   }
   log(`${task.id}: Git-Vorbereitung in ${((performance.now() - gitStarted) / 1000).toFixed(1)} s abgeschlossen.`);
   await refreshCodeGraph(wt);
+  prepareDataDirectory(wt);
   fs.rmSync(path.join(wt, '.orchestrator-run'), { recursive: true, force: true });
-  fs.mkdirSync(path.join(wt, '.orchestrator-run'), { recursive: true });
+  fs.rmSync(path.join(wt, '.ardai', '.orchestrator-run'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(wt, '.ardai', '.orchestrator-run'), { recursive: true });
 
   const resume = task.status === 'interrupted' && task.lastAgent === agent && task.sessions?.[agent];
   const takeover = task.lastAgent && task.lastAgent !== agent
@@ -412,7 +423,7 @@ function removeLocalSecrets(wt) {
 
 function readResult(wt) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(wt, '.orchestrator-run', 'result.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(existingDataFile(wt, path.join('.orchestrator-run', 'result.json')), 'utf8'));
   } catch {
     return null;
   }
@@ -621,7 +632,7 @@ async function reviewBudgetStop(task, agent, kind) {
   const used = usedTokens(task);
   if (kind === 'exceeded') { task.budgetReview = false; budgetQuestion(task, used, 'Auch das erhöhte Budget ist aufgebraucht; Aufgabe gestoppt (Neuschnitt in kleinere Tickets empfohlen).'); return; }
   const wt = git.worktreePath(agent);
-  const handoffFile = path.join(wt, '.handoff', `${task.id}.md`);
+  const handoffFile = existingDataFile(wt, path.join('.handoff', `${task.id}.md`));
   const handoff = fs.existsSync(handoffFile) ? summarizeHandoff(fs.readFileSync(handoffFile, 'utf8').split(/\r?\n/)) : '';
   const diffStat = (git.git(repoRoot, ['diff', '--stat', `${config.integrationBranch}...${task.branch}`], { check: false }).stdout || '').trim().split('\n').slice(-25).join('\n');
   // Gegen-Agent entscheidet: Codex-Aufgabe → Claude, Claude-Aufgabe → Codex; fehlt dieser, nimmt Claude bzw. der eigene Agent.
@@ -1152,7 +1163,7 @@ function jiraRest() {
 const REST_ONLY = new Set(['started', 'review', 'failed']);
 
 function queueSourceAction(task, type, extra = {}) {
-  if (!config.source || task.jira === false || task.type === 'phase-test' || !KEY_RE.test(task.id)) return; // lokale IDs gibt es in Jira nicht
+  if (!config.source || config.source.enabled === false || task.jira === false || task.type === 'phase-test' || !KEY_RE.test(task.id)) return; // lokale IDs gibt es in Jira nicht
   if (REST_ONLY.has(type) && !jiraRest()) return; // ohne REST-Zugang übernehmen die Agenten das Ticket selbst
   const q = (state.sourceActions ||= []);
   const pendingStop = q.findIndex((a) => a.taskId === task.id && a.type === 'stopped' && !a.sending);
@@ -1270,6 +1281,7 @@ async function importTasks({ keys = [], jql = null, file = null, force = false }
   // Local IDs never go through the external ticket source, including mixed work orders.
   const localIds = !file && !jql ? keys.filter((id) => taskById(id) && !KEY_RE.test(id)) : [];
   keys = keys.filter((id) => !localIds.includes(id));
+  if (!file && config.source?.enabled === false && (jql || keys.length)) throw new Error('Jira ist für dieses Projekt deaktiviert. Lokale Aufgaben mit --file importieren oder Jira im Setup aktivieren.');
   if (localIds.length && !keys.length) return localIds;
   // Gerade erst importiert? Dann den Agenten-Import (~1 min) überspringen.
   const sourceKey = file ? null : jql ? `jql:${jql}` : `keys:${[...keys].sort().join(',')}`;
@@ -1605,7 +1617,7 @@ async function startUi({ open = false } = {}) {
   const uiSettings = uiEnvironment(config.ui);
   if (args.includes('--lan')) uiSettings.host = '0.0.0.0';
   const uiTokenValue = uiToken();
-  log(envFileUsed ? `Einstellungen aus ${envFileUsed}` : 'Keine .ardai.env/.env gefunden: nur Umgebungsvariablen und Standardwerte.');
+  log(envFileUsed ? `Einstellungen aus ${envFileUsed}` : 'Keine .ardai/.ardai.env oder alte Env-Datei gefunden: nur Umgebungsvariablen und Standardwerte.');
   // Anmeldung nur bei konfiguriertem Admin-Passwort/OIDC; unvollständige Angaben brechen den Start ab.
   const auth = createAuth({ env: process.env, key: crypto.createHmac('sha256', uiTokenValue).update('ardai-session-v1').digest(), log, brand, language: config.language });
   if (auth) log(`Anmeldung aktiv: ${[auth.config.adminPassword && 'lokaler Admin', auth.oidc && `OIDC (${auth.config.oidc.issuer}, Gruppe ${auth.config.oidc.group})`].filter(Boolean).join(' + ')}`);
@@ -2191,7 +2203,7 @@ function instancesOverview({ refresh = false } = {}) {
   const fresh = freshState();
   const { instances, error } = instanceList(refresh);
   const follow = readJson(followFile, null);
-  return { centralMode, self: selfId(), file: path.basename(instancesFile(repoRoot)), instances: describeInstances(instances).map((x) => {
+  return { centralMode, self: selfId(), file: path.relative(repoRoot, instancesFile(repoRoot)), instances: describeInstances(instances).map((x) => {
       if (x.self) return x;
       const entry = probeCache.get(x.url);
       if (!entry?.pending && (refresh || !entry || Date.now() - entry.at > PROBE_TTL_MS)) refreshProbe(x.url);
@@ -2412,12 +2424,13 @@ function printHelp(brand = DEFAULT_BRAND) {
     `  ${brand.cli} retry <TASK-ID> [--start]   gestoppte/gescheiterte Aufgabe fortsetzen`,
     `  ${brand.cli} stop [TASK-ID]              Agent abbrechen, Arbeit auf dem Branch sichern (ohne ID: alles, ${brand.name} endet)`,
     `  ${brand.cli} clean <TASK-ID>             Aufgabe verwerfen: Branch löschen, Jira unverändert`,
-    `  ${brand.cli} serve [--lan] [--no-open] [--detach]  Web-Oberfläche (auch ohne laufenden Auftrag; --detach: im Hintergrund, Protokoll in .ardai/serve.log)`,
+    `  ${brand.cli} serve [--lan] [--no-open] [--detach]  Web-Oberfläche (auch ohne laufenden Auftrag; --detach: im Hintergrund, Protokoll in .ardai/.orchestrator/serve.log)`,
     `  ${brand.cli} projects list|add <Repository> [Name]|remove <ID> Projekte verwalten`,
     `  ${brand.cli} agent-enabled <agent> on|off Agent aktivieren/deaktivieren (laufende Aufgabe abschließen)`,
     `  ${brand.cli} overage <agent> on|off      kostenpflichtige Kontingente für einen Agenten erlauben (Standard: off)`,
     `  ${brand.cli} archive|unarchive <TASK-ID> [...] Aufgaben ins Archiv / zurückholen (fertige Aufgaben in main: automatisch)`,
     `  ${brand.cli} report                      Testbericht nach resultsDir schreiben`,
+    `  ${brand.cli} migrate-layout [--dry-run]  Projektdateien bei gestopptem Dienst nach .ardai verschieben`,
     `  ${brand.cli} init | install-cli          Einrichtung`,
     `Alias: ${brand.aliases.join(', ')}`,
   ].join('\n'));

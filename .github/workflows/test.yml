@@ -25,3 +25,4 @@ jobs:
       - run: docker compose --env-file .env.example config --quiet
       - run: docker build -t ardai:ci .
       - run: node test/container-smoke.mjs ardai:ci
+      - run: node test/setup-container.mjs ardai:ci

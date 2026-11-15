@@ -8,7 +8,7 @@ diese Regeln.
 
 ## 1. Handoff und Sicherung: ein Aufruf pro Teilziel
 
-Datei: `.handoff/<TASK-ID>.md` im Task-Branch. **Lies sie zuerst, aber nur so:**
+Datei: `.ardai/.handoff/<TASK-ID>.md` im Task-Branch. **Lies sie zuerst, aber nur so:**
 `{{cli}} handoff` (zeigt den Plan, die letzten Einträge und offene `START`-Einträge; mit `--all` die ganze
 Datei, nur wenn nötig). Ein `START` ohne zugehöriges `DONE` wurde durch einen Outage unterbrochen: prüfe den
 tatsächlichen Stand im Code, bevor du ihn wiederholst.
@@ -82,7 +82,7 @@ Blockiere nicht. Wenn eine Entscheidung vom Menschen nötig ist:
 
 ## 7. Ergebnisdatei (am Ende jedes Laufs)
 
-Schreibe `.orchestrator-run/result.json` im Worktree-Root (nicht committen, ist
+Schreibe `.ardai/.orchestrator-run/result.json` im Worktree-Root (nicht committen, ist
 in `.gitignore`). Format:
 
 ```json

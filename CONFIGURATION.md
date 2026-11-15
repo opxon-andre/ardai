@@ -1,12 +1,15 @@
 # Projekt-Config und Datenformat
 
+[Projektablage und Migration nach `.ardai/`](PROJECT_LAYOUT.md)
+
+
 ## Projekt finden und konfigurieren
 
 Jira-REST-Aktualisierungen laufen unabhängig vom Haupt-Event-Loop in einem eigenen
 Worker-Thread. `source.maxConcurrency` (Default `4`, erlaubt `1`–`32`) begrenzt die
 Zahl gleichzeitig bearbeiteter Tickets; innerhalb eines Tickets bleibt die Reihenfolge
 erhalten. `source.requestTimeoutSeconds` (Default `45`, erlaubt `1`–`300`) gilt pro
-HTTP-Aufruf samt Antwortinhalt. Diese Parameter in `ardai.config.json` setzen.
+HTTP-Aufruf samt Antwortinhalt. Diese Parameter in `.ardai/ardai.config.json` setzen.
 MCP-Import und Coding-Agenten behalten ihre bisherigen Parallelitätsregeln.
 `sync` umgeht lokale Wiederholungszeiten, jedoch keine aktive Jira-`Retry-After`-Pause.
 Beim Leeren der Warteschlange werden höchstens fünf Minuten neue Aktionen gestartet;
@@ -15,12 +18,12 @@ bereits laufende Aktionen werden vor einem geordneten Beenden noch abgeschlossen
 Direktbetrieb und Container-Betrieb verwenden dieselbe Konfiguration.
 [Container-Anleitung](CONTAINER.md): Bind-Mounts, Secrets und Host-Docker.
 `ARDAI_UI_HOST`, `ARDAI_UI_PORT` und `ARDAI_UI_ALLOWED_HOSTS` überschreiben die UI-
-Einstellungen. Standard bleibt `127.0.0.1:4711`. Im Direktbetrieb wird `.ardai.env` (sonst `.env`) aus
+Einstellungen. Standard bleibt `127.0.0.1:4711`. Im Direktbetrieb wird `.ardai/.ardai.env` (sonst `.env`) aus
 dem Aufrufverzeichnis gelesen; vorhandene Prozessvariablen haben Vorrang.
 API-Zugangsdaten können aus den in `CONTAINER.md` beschriebenen `_FILE`-Variablen
 geladen werden, ohne sie in der Projekt-Config zu speichern.
 
-Der erste Ordner mit `ardai.config.json`, vom aktuellen Arbeitsverzeichnis
+Der erste Ordner mit `.ardai/ardai.config.json`, vom aktuellen Arbeitsverzeichnis
 aufwärts gesucht, ist die Projektwurzel. Eine verschachtelte Projekt-Config
 beginnt ein eigenes Projekt; die Config darüber wird nicht zusätzlich geladen.
 Ohne Marker bricht ardai mit einem Hinweis auf `ardai init` ab.
@@ -92,8 +95,8 @@ Eingabe. Laufende Läufe können vorläufige Werte liefern. Es wird kein vollst�
 Kontoverbrauch außerhalb dieses Projekts erfasst.
 
 Ein relativer Dateiname in `ORCHESTRATOR_CONFIG` bezieht sich auf das aktuelle
-Arbeitsverzeichnis beim Aufruf. Pfade **in** dieser Datei beziehen sich wie
-alle anderen Projektpfade auf die gefundene Projektwurzel. Fehlende Dateien,
+Arbeitsverzeichnis beim Aufruf. Anwendungspfade in dieser Datei beziehen sich auf die Git-Projektwurzel.
+`runtimeDir` und `resultsDir` beziehen sich bei der neuen Ablage auf `.ardai/`. Fehlende Dateien,
 ungültiges JSON und unbekannte Schema-Versionen führen zum Abbruch.
 
 Die Markenfelder (`brand`) sowie CLI-Aliase und kompatible Config-/Protokoll-
@@ -108,7 +111,7 @@ mit Token für die erkannten privaten LAN- und VPN-Adressen. Einen solchen Link
 auf dem Handy im gleichen Netz oder über eine ins LAN geroutete VPN-Verbindung
 öffnen. Der Standard ohne `--lan` bleibt `127.0.0.1:4711`.
 
-Dauerhaft lässt sich im Projektverzeichnis in `.ardai.env` setzen (nicht in der `.env` des Projekts, die ardai dann ignoriert):
+Dauerhaft lässt sich im Projektverzeichnis in `.ardai/.ardai.env` setzen (nicht in der `.env` des Projekts, die ardai dann ignoriert):
 
 ```dotenv
 ARDAI_UI_HOST=0.0.0.0
@@ -193,8 +196,8 @@ konfigurierten Pfad und erlaubt dessen Nutzung. Nach dem Lauf wird er entfernt.
 Nur mitgelieferte Tool-Ressourcen (Defaults, Standard-Hook und Arbeitsprotokoll)
 werden relativ zum Tool selbst geladen.
 
-Agenten schreiben weiterhin `.handoff/<TASK-ID>.md` und
-`.orchestrator-run/result.json` in ihren jeweiligen Worktree. Diese Pfade sind
+Agenten schreiben weiterhin `.ardai/.handoff/<TASK-ID>.md` und
+`.ardai/.orchestrator-run/result.json` in ihren jeweiligen Worktree. Diese Pfade sind
 Teil des Agentenprotokolls und unabhängig vom zentralen `runtimeDir`.
 `agents.<name>.command` und `sessionsDir` bleiben externe Programm-/Sessionpfade;
 die vorhandene `%VARIABLE%`-Expansion bleibt erhalten.
@@ -202,7 +205,7 @@ die vorhandene `%VARIABLE%`-Expansion bleibt erhalten.
 ## Projektzusatz zum Agentenprotokoll
 
 `AGENT_PROTOCOL.md` enthält die allgemeinen Regeln. Projektregeln stehen im
-Repo-Root in `ardai.protocol.md` und werden nach dem Kernprotokoll angehängt;
+Repo-Root in `.ardai/ardai.protocol.md` und werden nach dem Kernprotokoll angehängt;
 auch Wiederaufnahme-Prompts erhalten den Zusatz. Ohne Datei läuft der Agent
 ohne Zusatz. Beispiel für einen eigenen Pfad in der Projekt-Config:
 
@@ -213,7 +216,7 @@ ohne Zusatz. Beispiel für einen eigenen Pfad in der Projekt-Config:
 Ein explizites `protocolAddendum` hat Vorrang vor dem Branding. Fehlt diese
 konfigurierte Datei, wird kein anderer Zusatz geladen. Ohne expliziten Pfad
 wird aus Kompatibilitätsgründen zuerst `brand.protocolAddendum` (öffentlich
-`ardai.protocol.md`) und danach die Liste `brand.legacyNames.protocolFiles` durchsucht.
+`.ardai/ardai.protocol.md`) und danach die Liste `brand.legacyNames.protocolFiles` durchsucht.
 Es wird genau eine Datei geladen. Pfade müssen innerhalb der Projektwurzel liegen.
 Der neutrale Beispielzusatz liegt unter `test/fixtures/example-project/ardai.protocol.md`.
 
@@ -263,7 +266,7 @@ ohne dieses Feld werden anhand vorhandener IDs weitergezählt.
 Die öffentliche Default-Config enthält leere `jiraBaseUrl`-/`source.cloudId`-Werte,
 neutrale Pfadbeispiele, keine projektspezifischen Ticket-Schlüssel und keine
 Agentenpräferenzen. Jira-Adressen, Cloud-IDs und Projekt-/Firmennamen gehören
-ausschließlich in die jeweilige `ardai.config.json`.
+ausschließlich in die jeweilige `.ardai/ardai.config.json`.
 
 ## Schema und bestehender State
 
@@ -301,4 +304,4 @@ Unterverzeichnissen und eines lokalen Git-Repositories für die Hook-Installatio
 
 ## Tool-Branding vor der Projektsuche
 
-`ARDAI_BRAND_FILE` benennt eine JSON-Datei im Format von `brand.json`. Relative Pfade beziehen sich auf das Aufrufverzeichnis. Diese Werte überschreiben die eingebauten Marken-Defaults vor der Suche. Je Verzeichnis wird zuerst `ardai.config.json`, dann `brand.configFile` und danach jeder Name aus `brand.legacyNames.configFiles` geprüft. Erst danach können Projektwerte unter `brand.legacyNames` und `brand.aliases` geladen werden; für die erste Suche müssen alte Dateinamen deshalb in der Tool-Datei stehen. Listen sind standardmäßig leer und werden vollständig ersetzt. Projekt-Config und `ORCHESTRATOR_CONFIG` haben danach Vorrang.
+`ARDAI_BRAND_FILE` benennt eine JSON-Datei im Format von `brand.json`. Relative Pfade beziehen sich auf das Aufrufverzeichnis. Diese Werte überschreiben die eingebauten Marken-Defaults vor der Suche. Je Verzeichnis wird zuerst `.ardai/ardai.config.json`, dann `brand.configFile` und danach jeder Name aus `brand.legacyNames.configFiles` geprüft. Erst danach können Projektwerte unter `brand.legacyNames` und `brand.aliases` geladen werden; für die erste Suche müssen alte Dateinamen deshalb in der Tool-Datei stehen. Listen sind standardmäßig leer und werden vollständig ersetzt. Projekt-Config und `ORCHESTRATOR_CONFIG` haben danach Vorrang.

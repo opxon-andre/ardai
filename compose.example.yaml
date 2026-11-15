@@ -3,7 +3,7 @@ services:
   ardai:
     # Built on the build machine (`docker compose build`, `docker compose push`), pulled on the server
     # (`docker compose pull && docker compose up -d`). Only the tag "latest" is used. ARDAI_IMAGE overrides the name.
-    image: ${ARDAI_IMAGE:-your.registry.local/ardai:latest}
+    image: &ardai-image ${ARDAI_IMAGE:-your.registry.local/ardai:latest}
     build:
       context: .
       args:
@@ -19,13 +19,23 @@ services:
     network_mode: host
     user: "${ARDAI_UID:-1000}:${ARDAI_GID:-1000}"
     # Everything lives below ARDAI_ROOT: workspace/ (writable by agents), secrets/ (read-only) and secrets/home.
-    working_dir: ${ARDAI_PROJECT_DIR:-${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/workspace/project}
+    # The runtime waits here until setup has published a validated installation.
+    working_dir: /
+    depends_on:
+      ardai-setup:
+        condition: service_healthy
     environment:
+      ARDAI_ROOT: ${ARDAI_ROOT:?Set ARDAI_ROOT to an existing installation directory}
+      ARDAI_PROJECT_DIR: ${ARDAI_PROJECT_DIR:-${ARDAI_ROOT}/workspace/project}
+      ARDAI_SETUP_REVISION: ${ARDAI_SETUP_REVISION:-}
+      ARDAI_SETUP_CONTROL: /run/ardai-setup
+      ARDAI_SETUP_STATUS: /run/ardai-status
+      ARDAI_SETUP_PORT: ${ARDAI_SETUP_PORT:-4712}
       # Phase tests need Docker; without compose.docker.yaml the container has no Docker access (see CONTAINER.md).
       ARDAI_PHASE_TESTS: ${ARDAI_PHASE_TESTS:-off}
       # Agent processes run at lower priority than ardai itself so the UI stays responsive (0 = unchanged).
       ARDAI_AGENT_NICE: ${ARDAI_AGENT_NICE:-10}
-      ARDAI_UI_HOST: ${ARDAI_UI_HOST:-127.0.0.1}
+      ARDAI_UI_HOST: ${ARDAI_UI_HOST:-0.0.0.0}
       ARDAI_UI_PORT: ${ARDAI_UI_PORT:-4711}
       ARDAI_UI_ALLOWED_HOSTS: ${ARDAI_UI_ALLOWED_HOSTS:-}
       # Bare file names in the *_FILE variables are looked up here (the host folder $ARDAI_ROOT/secrets is mounted read-only).
@@ -65,15 +75,82 @@ services:
         source: ${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/workspace
         target: ${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/workspace
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: ${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/secrets/home
         target: /home/node
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: ${ARDAI_ROOT:?Set ARDAI_ROOT to the absolute root directory, e.g. /home/user/ardai}/secrets
         target: /run/secrets
         read_only: true
         bind:
+          create_host_path: true
+
+      # Compose creates containers before starting setup: create internal mount sources explicitly.
+      # Only the assistant may write installation decisions. Runtime status is separate.
+      - type: bind
+        source: ${ARDAI_ROOT}/.ardai-setup/control
+        target: /run/ardai-setup
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${ARDAI_ROOT}/.ardai-setup/status
+        target: /run/ardai-status
+        bind:
+          create_host_path: true
+
+  # Automatic bootstrap: writes installation data and the Compose .env, drops to ARDAI_UID before
+  # serving HTTP, and exits when setup hands over to the ready runtime.
+  ardai-setup: &ardai-setup-service
+    image: *ardai-image
+    init: true
+    user: "0:0"
+    restart: "no"
+    network_mode: host
+    working_dir: /
+    command: ["setup-service"]
+    environment:
+      ARDAI_ROOT: ${ARDAI_ROOT:?Set ARDAI_ROOT to an existing installation directory}
+      ARDAI_UID: ${ARDAI_UID:-1000}
+      ARDAI_GID: ${ARDAI_GID:-1000}
+      ARDAI_PROJECT_DIR: ${ARDAI_PROJECT_DIR:-${ARDAI_ROOT}/workspace/project}
+      ARDAI_SETUP_PORT: ${ARDAI_SETUP_PORT:-4712}
+      ARDAI_SETUP_SECRET_TARGET: /run/secrets
+      ARDAI_SETUP_COMPOSE_DIR: /run/ardai-compose
+      ARDAI_SETUP_ENV_NAME: ${ARDAI_SETUP_ENV_NAME:-.env}
+    volumes:
+      - type: bind
+        source: ${ARDAI_ROOT}
+        target: ${ARDAI_ROOT}
+        bind:
           create_host_path: false
+      - type: bind
+        source: ${ARDAI_ROOT}/secrets
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: true
+      # Mount the directory so atomic replacement of .env is visible on the host.
+      # Only setup receives this mount; agents cannot change Compose configuration.
+      - type: bind
+        source: ${ARDAI_COMPOSE_DIR:-.}
+        target: /run/ardai-compose
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('node:fs').accessSync(process.env.ARDAI_ROOT+'/.ardai-setup/status/setup-ready')"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  # Explicit reconfiguration: docker compose --profile setup up -d setup
+  setup:
+    <<: *ardai-setup-service
+    profiles: ["setup"]
+    command: ["setup-service", "--setup"]
+    depends_on:
+      ardai:
+        condition: service_started

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { CONFIG_NAME, SCHEMA_VERSION, deepMerge, resolveAgents, findProjectRoot, loadProject, loadState, saveConfig, saveState } from '../lib/project.mjs';
+import { CONFIG_NAME, SCHEMA_VERSION, missingProjectMessage, deepMerge, resolveAgents, findProjectRoot, loadProject, loadState, saveConfig, saveState } from '../lib/project.mjs';
 import { Git } from '../lib/git.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -290,4 +290,25 @@ test('CLI from a nested directory resumes legacy state and writes configured rep
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr, /schemaVersion/);
   assert.equal(fs.readFileSync(file, 'utf8'), future);
+});
+
+test('missing project instructions show container paths, a minimal config and distinct worker/central setup', () => {
+  const message = missingProjectMessage('/workspace/my-project', { env: { ARDAI_CONTAINER: '1', ORCHESTRATOR_CONFIG: '/overrides.json' } });
+  assert.match(message, /Aktuelles Arbeitsverzeichnis: \/workspace\/my-project/);
+  assert.match(message, /ARDAI_PROJECT_DIR \/ working_dir/);
+  assert.match(message, /docker compose run --rm --no-deps --entrypoint pwd ardai/);
+  assert.match(message, /"schemaVersion": 2/);
+  assert.match(message, /ORCHESTRATOR_CONFIG.*Projektdatei wird trotzdem benötigt/);
+  assert.match(message, /docker compose run --rm --no-deps --entrypoint ardai ardai init/);
+  assert.match(message, /Git-Hook.*Worktrees.*pushen/);
+  assert.match(message, /Reine Zentrale:.*KEIN init ausführen/);
+});
+
+test('missing config diagnostics respect branding and never initialize a repository', (t) => {
+  const dir = fixture(t);
+  const brand = { configFile: 'custom.config.json', cli: 'custom' };
+  const message = missingProjectMessage(dir, { env: { ARDAI_CONTAINER: '1' }, brand });
+  assert.match(message, /No custom.config.json found/);
+  assert.match(message, /--entrypoint custom ardai init/);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });

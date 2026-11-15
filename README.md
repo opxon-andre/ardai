@@ -1,10 +1,15 @@
 # ardai — Claude + Codex orchestration
 
+[Projektablage und Migration nach `.ardai/`](PROJECT_LAYOUT.md)
+
+
 [Deutsch](README.de.md) · [Configuration and migration details](CONFIGURATION.md) · [Agent protocol](AGENT_PROTOCOL.md)
 
 The [central dashboard](CENTRAL.md) aggregates workers of the same repository and forwards ticket actions without running local agents (`central.enabled: true`, start with `ardai serve`). Worker MCP endpoints must support the monitor tools.
 
 The [native VS Code extension](vscode-extension/README.md) provides task controls and shared instance management in the sidebar.
+
+New container installations can use the [web setup wizard](SETUP.md) (setup 4712, central 4710, worker 4711).
 
 ## Purpose
 
@@ -57,7 +62,7 @@ just like Ctrl+C; use `ardai stop` to also stop the agents and save their work.
 ## Quickstart
 
 Start in a Git project with an initial commit and a configured remote.
-Before init, create `ardai.config.json` at its root with project overrides, for example:
+Before init, create `.ardai/ardai.config.json` at its root with project overrides, for example:
 
 ```json
 {
@@ -71,7 +76,7 @@ Before init, create `ardai.config.json` at its root with project overrides, for 
 
 Use real project values and an existing context document. A marker containing only
 `{"schemaVersion":2}` uses tool defaults; Jira requires working agent access and project settings.
-Ignore `.orchestrator/` and `.orchestrator-run/` in the project; commit handoffs.
+Local runtime files are ignored by `.ardai/.gitignore`; commit handoffs under `.ardai/.handoff/`.
 Do not run init here just to try the command: it installs a hook, creates integration and agent
 worktrees, and attempts to push the integration branch.
 
@@ -255,13 +260,13 @@ after the run. Use phaseTestComposeProject to isolate Compose resources from the
 
 [AGENT_PROTOCOL.md](AGENT_PROTOCOL.md) provides general rules: read handoff first, append START/DONE/NOTE
 events in small steps, commit and push each completed step, stay in scope and record results.
-Project-specific rules go into `ardai.protocol.md` at the project root.
+Project-specific rules go into `.ardai/ardai.protocol.md` at the project root.
 If absent, files in `brand.legacyNames.protocolFiles` are tried in order.
 An explicit `protocolAddendum` (e.g. `docs/agent-protocol.md`) takes precedence;
 if its file is missing, no fallback is loaded. Only one addendum is appended, including on resume.
 Its path must remain within the project. Keep company-specific policies here, outside the generic tool.
 
-Agents write `.handoff/<TASK-ID>.md` and `.orchestrator-run/result.json` in their worktree;
+Agents write `.ardai/.handoff/<TASK-ID>.md` and `.ardai/.orchestrator-run/result.json` in their worktree;
 these paths are independent of runtimeDir. Result fields are taskId, status
 (done/needs-human/failed), summary, questions and tests; see the protocol for the exact JSON.
 Questions contain question/context/assumption/blocking; tests contain
@@ -270,7 +275,7 @@ The result file is not committed.
 
 ## Configuration reference
 
-Project discovery searches upward for the nearest marker: `ardai.config.json` first,
+Project discovery searches upward for the nearest marker: `.ardai/ardai.config.json` first,
 then the tool-level `brand.configFile` and `brand.legacyNames.configFiles`.
 The nearest marker defines the project root. Precedence is bundled [config.json](config.json),
 then project marker, then the file named by `ORCHESTRATOR_CONFIG`.
@@ -284,7 +289,7 @@ Values are JSON; CLI argument arrays are exact defaults.
 | Field | Default (JSON) | Meaning |
 | --- | --- | --- |
 | `schemaVersion` | `2` | Configuration schema; version 1 or omitted is migrated in memory to 2; newer versions are rejected. |
-| `resultsDir` | `".orchestrator/results"` | Timestamped HTML test snapshots; relative to the project root. |
+| `resultsDir` | `".orchestrator/results"` | Timestamped HTML test snapshots; relative to .ardai/ in the new layout. |
 | `keyPattern` | `"[A-Z][A-Z0-9]+-\\d+"` | Regex source for full ticket-key validation; local file IDs bypass Jira-key validation. |
 | `exampleDomains` | `["src/component/"]` | Neutral path examples in import prompts; [] removes examples. |
 | `hooks` | object (see child fields) | Git hook settings. |
@@ -551,14 +556,14 @@ database installation is required. Late usage reports are assigned to their obse
 interval. No samples are collected while ardai is stopped. This bounds history
 storage; existing agent logs are retained as before.
 
-Register local Git repositories with their own `ardai.config.json` using
+Register local Git repositories with their own `.ardai/ardai.config.json` using
 `ardai projects add <repository-path> "Project name"`. A configuration file alone
 does not automatically register a repository. The UI only offers project selection,
 which opens or starts an independent UI for that
 repository. Start its tasks through a work order as usual. Running projects continue
 independently; tasks, stop controls, switches, resets, Jira configuration, logs and
 counters remain repository-specific. Configure each project's Jira credentials in
-its own `.ardai.env` (or `.env` in legacy setups) or `source.tokenFile`; the preceding project's Jira environment and
+its own `.ardai/.ardai.env` (or `.env` in legacy setups) or `source.tokenFile`; the preceding project's Jira environment and
 configuration overrides are not inherited when another project's UI starts.
 
 The shared directory only stores repository paths and display names in
@@ -584,7 +589,7 @@ port; LAN access requires those ports to be reachable.
 
 Requirements can be captured remotely, from first idea to implementation. Open **Requirements**
 on the dashboard (`/requirements`) or use `ardai draft …`. Each requirement is a *draft* in
-`.orchestrator/drafts/` and passes these stages:
+`.ardai/.orchestrator/drafts/` and passes these stages:
 
 | Stage | Status | Who |
 | --- | --- | --- |

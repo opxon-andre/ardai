@@ -1,11 +1,14 @@
 # Zentralansicht für ein Projekt
 
+[Projektablage und Migration nach `.ardai/`](PROJECT_LAYOUT.md)
+
+
 Eine ardai-Instanz kann als reine Zentrale laufen: Sie zeigt Aufgaben mehrerer Worker desselben Git-Repositories und leitet Ticketaktionen an deren Instanzen weiter. Der lokale Scheduler wird nicht gestartet; auch Import- und Refinement-Agenten sind gesperrt. Die vorhandene Aufgabenübertragung zwischen Workern wird nicht verändert.
 
 ## Einrichten
 
 1. Die Zentrale in einem eigenen Checkout des betreffenden Projekts betreiben. Alle Worker und die Zentrale müssen dasselbe Git-Remote verwenden; HTTPS- und SSH-Schreibweisen werden abgeglichen. Andere Repositories werden abgelehnt.
-2. In der `ardai.config.json` der Zentrale ergänzen:
+2. In der `.ardai/ardai.config.json` der Zentrale ergänzen:
 
    ```json
    {
@@ -15,7 +18,7 @@ Eine ardai-Instanz kann als reine Zentrale laufen: Sie zeigt Aufgaben mehrerer W
    ```
 
    Weitere vorhandene Projekteinstellungen beibehalten. Optional kann ein eigenes `runtimeDir` verwendet werden. Ein bereits laufender lokaler Runner muss vor dem Wechsel regulär beendet sein; der Zentralmodus beendet ihn nicht selbst.
-3. In der `.ardai.env` der Zentrale eine eigene Kennung setzen, etwa `ARDAI_INSTANCE_ID=central`. Diese Kennung darf keinem Worker entsprechen.
+3. In der `.ardai/.ardai.env` der Zentrale eine eigene Kennung setzen, etwa `ARDAI_INSTANCE_ID=central`. Diese Kennung darf keinem Worker entsprechen.
 4. In der vorhandenen Seite **Instanzen** die Worker-Adressen und deren API-Tokens hinterlegen. Es gelten dieselbe Instanzliste und dieselbe serverseitige Tokenablage wie bei der Aufgabenübertragung. Der Browser erhält keine Worker-Tokens.
 5. Auf den Workern muss der MCP-Zugang über `ARDAI_API_TOKEN_FILE` bzw. `ARDAI_API_TOKEN` aktiv und die Instanz erreichbar sein. Worker benötigen die Version mit `ardai_monitor_snapshot` und `ardai_monitor_action`. Eine ältere Version wird ausdrücklich als inkompatibel angezeigt. Laufende Arbeit vor einem erforderlichen Update/Neustart auslaufen lassen.
 6. Die Zentrale mit `ardai serve --no-open` starten. `ardai run`, `work`, lokale Imports und Agentenaufträge sind im Zentralmodus gesperrt.

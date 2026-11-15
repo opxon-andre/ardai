@@ -1,5 +1,8 @@
 # Betrieb direkt mit Node/npm oder als Container
 
+[Projektablage und Migration nach `.ardai/`](PROJECT_LAYOUT.md)
+
+
 Beide Varianten verwenden denselben ardai-Code und dieselbe Projektkonfiguration.
 Direktbetrieb bleibt möglich (`node orchestrator.mjs install-cli` oder
 `npm install --global /absoluter/pfad/zu/ardai`). Das Paket wird dabei aus dem
@@ -29,7 +32,15 @@ Host-Netzwerk ist für Linux vorgesehen. Docker Desktop benötigt dafür separat
 aktivierte Host-Netzwerk-Unterstützung. Alternativ ist eine eigene Compose-Override
 mit Bridge-Netzwerk und Portfreigabe möglich.
 
-## Einrichtung
+## Einrichtung mit Web-Assistent
+
+Für neue Installationen die aktuelle Compose-Vorlage verwenden und den
+[Setup-Assistenten](SETUP.md) starten. Er übernimmt Projektklon, Betriebsart,
+Agenten, Zugänge, Prüfung und Übergabe an ardai. Setup läuft standardmäßig auf
+4712, Worker auf 4711 und die Zentrale auf 4710. Die bestehende private
+Compose-Datei wird nicht automatisch ersetzt.
+
+## Manuelle Einrichtung / bestehende Installationen
 
 Auf dem Docker-Host:
 
@@ -76,8 +87,10 @@ absoluten Host- und Container-Pfad** gemountet. Das ist für den optionalen Dock
 von Docker-Befehlen werden vom Host-Daemon ausgewertet.
 Vorhandene verknüpfte Worktrees müssen zum verwendeten Host-Pfad passen.
 
-Keine Datenordner werden automatisch als root angelegt; fehlende Bind-Mount-Quellen
-führen zu einem Fehler. `.env` enthält Konfiguration und Secret-Dateipfade, keine
+Das vorhandene Wurzelverzeichnis ist Voraussetzung. Die neue Compose-Vorlage
+bereitet feste Unterverzeichnisse über den Setup-Hilfsdienst vor; dieser gibt
+root-Rechte vor dem HTTP-Start ab. Bei einer alten manuellen Compose-Datei müssen
+die Bind-Mount-Quellen weiterhin selbst angelegt werden. `.env` enthält Konfiguration und Secret-Dateipfade, keine
 Zugangsdaten. `.env` und `secrets/` sind aus Git und dem Docker-Build-Kontext ausgeschlossen.
 
 ## Image bauen und veröffentlichen
@@ -247,10 +260,29 @@ location /ardai/ {
 ```
 
 Ohne eigenes `proxy_set_header Host` sendet der Webserver `127.0.0.1:4711`; das akzeptiert ardai. Wer
-`Host $host` setzt, muss den Namen in `ARDAI_UI_ALLOWED_HOSTS` eintragen. In `.env` genügt dann
+`Host $host` setzt, darf den in `ARDAI_PUBLIC_URL` konfigurierten Namen verwenden; dieser wird automatisch akzeptiert. Weitere Namen gehören in `ARDAI_UI_ALLOWED_HOSTS`. In `.env` genügt dann
 `ARDAI_PUBLIC_URL=https://<domain>/ardai` (daraus folgen Rückkehradresse und das `Secure`-Cookie). Läuft der
 Webserver nicht auf demselben Host, `ARDAI_UI_HOST` auf eine erreichbare Adresse setzen und den Port nur für den
 Webserver freigeben. Der Port von ardai (4711) darf nicht aus dem Internet erreichbar sein.
+
+Bei gesetztem `ARDAI_PUBLIC_URL` verwendet die Anmeldung diese öffentliche Adresse.
+Ein Aufruf der Login-Seite über eine andere IP sendet das Formular deshalb an die
+konfigurierte Adresse. Bei HTTPS bleibt das Sitzungscookie `Secure`: Der Browser
+verwendet HTTPS zum nginx, während nginx intern HTTP zu ardai sprechen darf.
+Das ist unabhängig vom direkten HTTP-Aufruf des Backend-Ports. HTTPS-Cookies
+werden beim direkten HTTP-Zugriff nicht zurückgesendet.
+
+Beispiel für eine Zentrale ohne Pfadpräfix:
+
+```dotenv
+ARDAI_PUBLIC_URL=https://ardai.example.com
+ARDAI_BASE_PATH=
+ARDAI_UI_ALLOWED_HOSTS=
+```
+
+Der konfigurierte öffentliche Host funktioniert auch mit leerer Zusatzliste.
+Zusätzliche Host-Freigaben erlauben weitere Adressen, ändern aber nicht das
+Anmeldeziel oder die HTTPS-Eigenschaft des Cookies.
 
 ### OIDC mit Keycloak
 
@@ -311,6 +343,35 @@ muss dafür erreichbar sein: `ARDAI_UI_HOST=0.0.0.0` (oder die LAN-Adresse) und 
 Für VS Code kann dieselbe Adresse in `.vscode/mcp.json` stehen; das Token gehört nicht in ein eingechecktes
 Repository. Das Token ist einzeln widerrufbar: Datei ändern und ardai neu starten.
 
+## Startfehler: Keine Projekt-Config gefunden
+
+Mit der aktuellen Compose-Vorlage öffnet sich dafür der [Setup-Assistent](SETUP.md).
+Die folgenden Schritte gelten für die manuelle Einrichtung mit älteren Vorlagen.
+
+`No ardai.config.json found from ... upwards` nennt das Arbeitsverzeichnis **im Container**. Dort oder in einem übergeordneten Ordner muss die Projektdatei des Zielprojekts liegen. Das ist nicht die globale `config.json` aus der ardai-Installation und auch nicht allein die Datei aus `ORCHESTRATOR_CONFIG`.
+
+1. Im Verzeichnis der tatsächlich verwendeten Compose-Datei den Container-Projektpfad prüfen:
+
+   ```sh
+   docker compose run --rm --no-deps --entrypoint sh ardai -c 'echo "$ARDAI_PROJECT_DIR"'
+   ```
+
+   `ARDAI_PROJECT_DIR` bzw. `working_dir` muss auf den Klon des gewünschten Git-Projekts zeigen. Dieser Pfad muss über einen Bind-Mount erreichbar sein. Ein leerer Workspace-Ordner reicht nicht. Ein Unterordner des ardai-Quellcode-Repositories ist ohne eigenen Projektklon weiterhin Teil des ardai-Repositories; dort nicht versehentlich dessen Branches und Hooks initialisieren.
+
+2. In der Wurzel dieses Projektklons eine `.ardai/ardai.config.json` anlegen oder die bestehende Projektkonfiguration übernehmen. Minimal:
+
+   ```json
+   { "schemaVersion": 2 }
+   ```
+
+   Jira-, Agenten- und sonstige Projektwerte anschließend ergänzen. Container-Overrides aus `ORCHESTRATOR_CONFIG` werden erst darübergelegt, nachdem die Projektwurzel gefunden wurde.
+
+3. Betriebsart auswählen:
+   - **Worker:** Git-Identität und Authentifizierung einrichten und einmalig bei gestopptem Dienst `docker compose run --rm --no-deps --entrypoint ardai ardai init` ausführen. Der Befehl installiert einen Hook, erstellt Integrationsbranch/Worktrees und versucht zu pushen.
+   - **Reine Zentrale:** Stattdessen `"central": { "enabled": true }` in der Projektdatei ergänzen und mit `serve --no-open` starten. Hier **kein `init`** ausführen. Auch die Zentrale benötigt denselben Git-Remote wie ihre Worker für Projektzuordnung und gemeinsame Instanzregistry; siehe [CENTRAL.md](CENTRAL.md).
+
+Danach den vorgesehenen Dienst starten. ardai legt beim fehlgeschlagenen normalen Start keine Projektkonfiguration an und verändert keine Git-Branches automatisch.
+
 ## Start und Bedienung
 
 ```sh
@@ -322,7 +383,7 @@ docker compose logs -f ardai
 ```
 
 `init` erstellt Worktrees und einen Hook und versucht, den Integration-Branch zu
-pushen. Vorher `ardai.config.json`, Authentifizierung und Git-Identität einrichten.
+pushen. Vorher `.ardai/ardai.config.json`, Authentifizierung und Git-Identität einrichten.
 Nur die benötigten Agenten aktivieren. Die Logs enthalten die URL mit Zugangs-Token.
 
 Steuerbefehle bei laufendem Dienst **im selben Container** ausführen:
@@ -393,9 +454,9 @@ Compose setzen. Für Reverse-Proxies die erlaubten HTTP-Host-Angaben explizit mi
 `ARDAI_UI_ALLOWED_HOSTS=ardai.example.com` konfigurieren. Token-Prüfung bleibt aktiv.
 Bei Bridge-Netzwerk innerhalb des Containers `ARDAI_UI_HOST=0.0.0.0` setzen und
 die Host-Portfreigabe ausdrücklich begrenzen; beim Host-Netzwerk keine `ports:` setzen.
-Im Direktbetrieb liest ardai seine Einstellungen aus `.ardai.env` (gesucht ab dem Startordner aufwärts bis zum Projektstamm, also
-bis zum ersten Ordner mit `.git` oder `ardai.config.json`). Die `.env` des Projekts wird dann bewusst nicht gelesen, damit sie nicht
-mit der von docker compose oder der Anwendung kollidiert. Nur ohne `.ardai.env` gilt wie bisher die `.env` im Startordner. Explizite
+Im Direktbetrieb liest ardai seine Einstellungen aus `.ardai/.ardai.env` (gesucht ab dem Startordner aufwärts bis zum Projektstamm, also
+bis zum ersten Ordner mit `.git` oder `.ardai/ardai.config.json`). Die `.env` des Projekts wird dann bewusst nicht gelesen, damit sie nicht
+mit der von docker compose oder der Anwendung kollidiert. Nur ohne `.ardai/.ardai.env` gilt wie bisher die `.env` im Startordner. Explizite
 Prozess-Umgebungsvariablen haben immer Vorrang; beim Start nennt das Log die gelesene Datei. Dateien-Secrets funktionieren dort ebenfalls.
 
 „Änderungen neu laden“ startet den ardai-Prozess innerhalb des laufenden Containers

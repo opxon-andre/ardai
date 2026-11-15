@@ -1,10 +1,15 @@
 # ardai — Orchestrator für Claude + Codex
 
+[Projektablage und Migration nach `.ardai/`](PROJECT_LAYOUT.md)
+
+
 [English](README.md) · [Konfiguration und Migration](CONFIGURATION.md) · [Agentenprotokoll](AGENT_PROTOCOL.md)
 
 Die [Zentralansicht](CENTRAL.md) zeigt und steuert Worker desselben Projekts ohne eigene lokale Agenten (`central.enabled: true`, Start mit `ardai serve`).
 
 Eine [native VS-Code-Erweiterung](vscode-extension/README.md) bietet Aufgabensteuerung und gemeinsame Instanzverwaltung direkt in der Seitenleiste.
+
+Neue Container-Installationen können mit dem [Web-Setup-Assistenten](SETUP.md) eingerichtet werden (Setup 4712, Zentrale 4710, Worker 4711).
 
 ## Zweck
 
@@ -58,7 +63,7 @@ Runner-Lock frei; `ardai stop` beendet auch die Agenten und sichert deren Arbeit
 ## Schnellstart
 
 In einem Git-Projekt mit erstem Commit und konfiguriertem Remote beginnen.
-Vor init eine `ardai.config.json` in der Projektwurzel mit eigenen Werten anlegen, etwa:
+Vor init eine `.ardai/ardai.config.json` in der Projektwurzel mit eigenen Werten anlegen, etwa:
 
 ```json
 {
@@ -72,7 +77,7 @@ Vor init eine `ardai.config.json` in der Projektwurzel mit eigenen Werten anlege
 
 Echte Projektwerte und ein vorhandenes Kontextdokument verwenden. Ein Marker nur mit
 `{"schemaVersion":2}` nutzt die Defaults; Jira benötigt Agentenzugriff und Projekteinstellungen.
-`.orchestrator/` und `.orchestrator-run/` im Projekt ignorieren; Handoffs committen.
+Lokale Laufzeitdaten werden über `.ardai/.gitignore` ignoriert; Handoffs unter `.ardai/.handoff/` committen.
 init nicht bloß zum Ausprobieren hier ausführen: Es installiert einen Hook, erstellt integration
 und Agenten-Worktrees und versucht, den Integration-Branch zu pushen.
 
@@ -258,13 +263,13 @@ das Verzeichnis entfernt. phaseTestComposeProject isoliert Compose-Ressourcen vo
 
 [AGENT_PROTOCOL.md](AGENT_PROTOCOL.md) enthält die allgemeinen Regeln: Handoff zuerst lesen,
 START/DONE/NOTE kleinteilig anhängen, jeden fertigen Schritt committen/pushen, Scope einhalten,
-Ergebnisse protokollieren. Projektregeln gehören in `ardai.protocol.md` in der Projektwurzel.
+Ergebnisse protokollieren. Projektregeln gehören in `.ardai/ardai.protocol.md` in der Projektwurzel.
 Fehlt die Datei, werden die Namen in `brand.legacyNames.protocolFiles` der Reihe nach versucht.
 Ein explizites `protocolAddendum` (etwa `docs/agent-protocol.md`) hat Vorrang;
 fehlt diese Datei, wird kein Fallback geladen. Genau ein Zusatz wird angehängt, auch bei Resume.
 Der Pfad muss innerhalb des Projekts liegen. Firmenspezifische Regeln gehören hierhin, außerhalb des Tools.
 
-Agenten schreiben `.handoff/<TASK-ID>.md` und `.orchestrator-run/result.json` in ihren Worktree;
+Agenten schreiben `.ardai/.handoff/<TASK-ID>.md` und `.ardai/.orchestrator-run/result.json` in ihren Worktree;
 diese Pfade sind unabhängig von runtimeDir. Das Ergebnis enthält taskId, status
 (done/needs-human/failed), summary, questions und tests; exaktes JSON siehe Protokoll.
 Fragen enthalten question/context/assumption/blocking; Tests component/criterion/kind/result/note.
@@ -272,7 +277,7 @@ Jedes direkt geprüfte Kriterium muss aufgeführt werden. Die Ergebnisdatei wird
 
 ## Konfigurationsreferenz
 
-Die Projektsuche prüft aufwärts zuerst `ardai.config.json`, dann die Tool-Namen
+Die Projektsuche prüft aufwärts zuerst `.ardai/ardai.config.json`, dann die Tool-Namen
 `brand.configFile` und `brand.legacyNames.configFiles`.
 Der nächste Marker definiert die Projektwurzel. Priorität: mitgelieferte [config.json](config.json),
 Projektmarker, dann die Datei aus `ORCHESTRATOR_CONFIG`.
@@ -286,7 +291,7 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | Feld | Default (JSON) | Bedeutung |
 | --- | --- | --- |
 | `schemaVersion` | `2` | Config-Schema; Version 1 oder fehlende Version wird im Speicher auf 2 migriert; neuere Versionen werden abgelehnt. |
-| `resultsDir` | `".orchestrator/results"` | HTML-Testberichte mit Zeitstempel; relativ zur Projektwurzel. |
+| `resultsDir` | `".orchestrator/results"` | HTML-Testberichte; bei neuer Ablage relativ zu .ardai/. |
 | `keyPattern` | `"[A-Z][A-Z0-9]+-\\d+"` | Regex-Quelltext zur vollständigen Ticket-Key-Prüfung; lokale Datei-IDs umgehen diese Prüfung. |
 | `exampleDomains` | `["src/component/"]` | Neutrale Pfadbeispiele im Import-Prompt; [] entfernt sie. |
 | `hooks` | Objekt (siehe Unterfelder) | Git-Hook-Einstellungen. |
@@ -560,7 +565,7 @@ Auswerten neuer Verbrauchsdaten; nachgelieferte Tokenzahlen werden bei ihrer
 Erfassung verbucht. Während ardai nicht läuft, werden keine Messpunkte erzeugt.
 Die Begrenzung betrifft die Zeitreihe; vorhandene Agentenlogs bleiben unverändert.
 
-Weitere lokale Git-Repositories mit eigener `ardai.config.json` werden per
+Weitere lokale Git-Repositories mit eigener `.ardai/ardai.config.json` werden per
 `ardai projects add <Repository-Pfad> "Projektname"` registriert.
 Eine Konfigurationsdatei allein trägt das Repository nicht automatisch in die Liste ein.
 Die Oberfläche enthält nur die Projektauswahl; diese öffnet die eigene Oberfläche
@@ -568,7 +573,7 @@ oder startet sie bei Bedarf. Aufgaben werden dort wie bisher über einen Auftrag
 gestartet. Bereits laufende Projekte arbeiten unabhängig weiter; Stoppen, Schalter,
 Reset, Jira-Konfiguration, Logs und Zähler wirken nur im jeweiligen Repository.
 Jedes Projekt konfiguriert seine Jira-Zugangsdaten selbst, beispielsweise in seiner
-eigenen `.ardai.env` (ohne diese Datei die `.env`) oder über `source.tokenFile`. Zugangsdaten und Konfigurations-Overrides
+eigenen `.ardai/.ardai.env` (ohne diese Datei die `.env`) oder über `source.tokenFile`. Zugangsdaten und Konfigurations-Overrides
 des vorherigen Projekts werden beim Start einer anderen Oberfläche nicht übernommen.
 
 Die gemeinsame Liste enthält nur Projektpfade und Anzeigenamen und liegt unter
@@ -595,7 +600,7 @@ eigenem Port; im LAN müssen die entsprechenden Ports erreichbar sein.
 
 Anforderungen lassen sich vollständig remote erfassen, von der ersten Idee bis zur Umsetzung.
 Dazu im Dashboard **Anforderungen** öffnen (`/requirements`) oder `ardai draft …` verwenden.
-Jede Anforderung ist ein *Entwurf* in `.orchestrator/drafts/` und durchläuft diese Stufen:
+Jede Anforderung ist ein *Entwurf* in `.ardai/.orchestrator/drafts/` und durchläuft diese Stufen:
 
 | Stufe | Status | Wer |
 | --- | --- | --- |

@@ -46,7 +46,7 @@ test('native client API manages the shared Git registry without changing tasks o
   await assert.rejects(call('ardai_instance_add', { name: 'Worker', url: 'http://127.0.0.1:1', repository: 'wrong/project', confirm: true }), /Projekt/);
   const added = await call('ardai_instance_add', { name: 'Worker', url: 'http://127.0.0.1:1', repository, confirm: true });
   assert.equal(added.id, 'worker');
-  const registered = JSON.parse(git(repo, 'show', 'origin/main:ardai.instances.json'));
+  const registered = JSON.parse(git(repo, 'show', 'origin/main:.ardai/ardai.instances.json'));
   assert.equal(registered.instances[0].id, 'worker');
   const peerToken = 'private-peer-token-012345678901234567890';
   await call('ardai_instance_token', { id: 'worker', token: peerToken, repository, confirm: true });
@@ -54,14 +54,14 @@ test('native client API manages the shared Git registry without changing tasks o
   const listed = await call('ardai_instances_list', { refresh: true });
   assert.equal(listed.instances[0].hasToken, true);
   assert.equal(JSON.stringify(listed).includes(peerToken), false);
-  assert.equal(git(repo, 'show', 'origin/main:ardai.instances.json').includes(peerToken), false);
+  assert.equal(git(repo, 'show', 'origin/main:.ardai/ardai.instances.json').includes(peerToken), false);
   const current = await call('ardai_console_snapshot');
   assert.equal(current.instances[0].id, 'worker');
   assert.equal(JSON.stringify(current).includes(peerToken), false);
   await assert.rejects(call('ardai_instance_remove', { id: 'worker', repository, confirm: false }), /Bestätigung/);
   await call('ardai_instance_remove', { id: 'worker', repository, confirm: true });
   assert.deepEqual((await call('ardai_instances_list')).instances, []);
-  assert.deepEqual(JSON.parse(git(repo, 'show', 'origin/main:ardai.instances.json')).instances, []);
+  assert.deepEqual(JSON.parse(git(repo, 'show', 'origin/main:.ardai/ardai.instances.json')).instances, []);
   assert.deepEqual(JSON.parse(fs.readFileSync(stateFile)), state);
   assert.equal(fs.existsSync(path.join(repo, 'runtime', 'run.lock')), false);
 });

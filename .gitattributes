@@ -1,4 +1,20 @@
+# Standard für Textdateien
 * text=auto
+
+# Linux / Node.js
 *.mjs text eol=lf
+*.js text eol=lf
+*.json text eol=lf
 *.sh text eol=lf
 hooks/* text eol=lf
+
+# Konfigurationsdateien
+*.yaml text eol=lf
+*.yml text eol=lf
+*.toml text eol=lf
+.gitattributes text eol=lf
+
+# Windows-Skripte
+*.bat text eol=crlf
+*.cmd text eol=crlf
+

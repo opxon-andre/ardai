@@ -37,7 +37,7 @@ test('step DONE appends the entry, commits everything and pushes in one call', (
   const result = step('DONE', 'Funktion fertig, Tests grün', { cwd: f.work, agent: 'codex' });
   assert.equal(result.committed, true);
   assert.equal(result.pushed, true);
-  const log = fs.readFileSync(path.join(f.work, '.handoff', 'T-1.md'), 'utf8');
+  const log = fs.readFileSync(path.join(f.work, '.ardai', '.handoff', 'T-1.md'), 'utf8');
   assert.match(log, /\[codex\] DONE\s+Funktion fertig, Tests grün/);
   assert.equal(git(f.work, 'log', '-1', '--format=%s'), 'T-1: Funktion fertig, Tests grün');
   assert.equal(git(f.remote, 'rev-parse', 'task/T-1'), git(f.work, 'rev-parse', 'HEAD'));

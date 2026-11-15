@@ -112,7 +112,7 @@ test('without a session: pages redirect to the login page, queries get 401, the 
     assert.equal((await call(s.port, '/healthz')).body, 'ok');
     const login = await call(s.port, '/login');
     assert.equal(login.status, 200);
-    assert.match(login.body, /href="oidc\/start"/);
+    assert.match(login.body, /href="http:\/\/127\.0\.0\.1:48712\/ardai\/oidc\/start"/);
     assert.doesNotMatch(login.body, /action="login"|type="password"/, 'no password form when OIDC is the sign-in');
     assert.doesNotMatch(login.body, /<script/);
     const post = await call(s.port, '/login', { method: 'POST', body: 'username=admin&password=whatever-whatever-1&csrf=x' });

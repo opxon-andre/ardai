@@ -47,3 +47,5 @@ todo/
 CONTAINER.local.md
 
 vscode-extension/dist/
+
+test/.setup-container-*/
