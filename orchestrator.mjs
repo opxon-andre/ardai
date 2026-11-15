@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { CentralMonitor, monitorActions } from './lib/central.mjs';
 import { jiraSizeValue } from './lib/task-size.mjs';
 import { canBulkAction } from './lib/task-actions.mjs';
 // Orchestrator für Claude + Codex. Läuft ohne KI und damit unabhängig vom
@@ -29,7 +30,7 @@ import { planPhaseTests, phaseTestsEnabled } from './lib/phasetests.mjs';
 import { RUNNABLE, depsDone as dependenciesDone, selectTask as selectPlannedTask } from './lib/planning.mjs';
 import { hintsMarkdown, collectHints } from './lib/hints.mjs';
 import { formatLine, listLogs, tailActivity, parseLogName, agentKind } from './lib/activity.mjs';
-import { taskUsage, weeklyLimitHit } from './lib/usage.mjs';
+import { taskUsage, projectUsage, weeklyLimitHit } from './lib/usage.mjs';
 import { ReportStatistics } from './lib/report-statistics.mjs';
 import { resetUsage, usageSeries } from './lib/usage-history.mjs';
 import { GraphStatistics } from './lib/graph-stats.mjs';
@@ -46,7 +47,7 @@ import { buildRequirementsHtml } from './lib/requirements-ui.mjs';
 import { createAuth } from './lib/auth.mjs';
 import { createMcp } from './lib/mcp.mjs';
 import { buildTools } from './lib/mcp-tools.mjs';
-import { LOCKABLE, exportBundle, checkBundle, mergeBundle, releaseTasks, sameRepository, formatReport, scheduleTransfer, cancelTransfer, transferDue, failTransfer, completeTransfer } from './lib/state-sync.mjs';
+import { normalizeRemote, LOCKABLE, exportBundle, checkBundle, mergeBundle, releaseTasks, sameRepository, formatReport, scheduleTransfer, cancelTransfer, transferDue, failTransfer, completeTransfer } from './lib/state-sync.mjs';
 import { instancesFile, peerTokensFile, selfId, readInstances, commitInstances, withInstance, withoutInstance, setPeerToken, peerToken, describeInstances } from './lib/instances.mjs';
 import { followClaim, followFail, FOLLOW_POLL_MS } from './lib/pull-follow.mjs';
 import { probeInstance } from './lib/instance-probe.mjs';
@@ -121,6 +122,9 @@ process.title = brand.processName;
 const t = makeT(config.language, brand);
 
 const DONE = 'done';
+const centralMode = config.central?.enabled === true;
+let centralMonitor;
+function requireWorker() { if (centralMode) throw new Error('Zentralmodus: lokale Agenten und Runner sind deaktiviert.'); }
 
 let state;
 try { state = loadState(stateFile); }
@@ -180,6 +184,7 @@ function mainAheadSnapshot() {
 }
 
 function reportData() {
+  if (centralMode) return { language: config.language, keyPattern: config.keyPattern, jiraBaseUrl: config.jiraBaseUrl, brand: config.brand, agents: {}, centralMode: true, centralInstances: centralMonitor?.view().instances || [], usage: centralMonitor?.view().usage || {}, currentProject: { id: project.projectId, name: path.basename(repoRoot) } };
   const statistics = reportStatistics.snapshot();
   const { ui: _uiConfig, ...cfg } = config; // "ui" ist hier die Server-Konfiguration, nicht die Seitensteuerung
   const overage = Object.fromEntries(Object.keys(config.agents).map((n) => [n, agentCfgFor(n).allowOverage]));
@@ -284,6 +289,7 @@ const activeRuns = new Map();
 let wake = () => {};
 
 async function startTask(agent, task) {
+  requireWorker();
   delete task.resumeOnImport;
   const wt = git.ensureWorktree(agent);
   const gitStarted = performance.now();
@@ -741,6 +747,14 @@ let shutdownRequested = false;      // "alles stoppen": danach beendet sich arda
 let reloadRequested = false;
 
 async function applyCommand(cmd, args = []) {
+  if (centralMode && ['work', 'import', 'retry', 'stop', 'clean', 'archive', 'unarchive', 'answer', 'bulk', 'init', 'agent-enabled', 'monitor-action', 'merge-main'].includes(cmd)) requireWorker();
+  if (cmd === 'monitor-action') {
+    const [action, id, repository] = args;
+    if (!sameRepository(repository, normalizeRemote(remoteUrlOfRepo()))) throw new Error('Projekt stimmt nicht überein.');
+    const task = taskById(id);
+    if (!monitorActions(task).includes(action)) throw new Error('Aufgabe nicht vorhanden, übergeben oder Aktion derzeit nicht möglich.');
+    return applyCommand(action, action === 'retry' ? [id, '--force'] : [id]);
+  }
   if (cmd === 'bulk') {
     const [action, ids] = args;
     if (!['stop', 'retry', 'clean'].includes(action) || !Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== 'string' || !id.trim())) throw new Error('Ungültige Sammelaktion.');
@@ -974,7 +988,7 @@ async function sendOrApply(cmd, args) {
   const message = await applyCommand(cmd, args);
   if (['stop', 'clean'].includes(cmd) || (cmd === 'bulk' && ['stop', 'clean'].includes(args[0]))) await flushSourceActions();
   save();
-  if ((['retry', 'answer'].includes(cmd) || (cmd === 'bulk' && args[0] === 'retry')) && !isRunner && !runnerAlive()) {
+  if ((['retry', 'answer'].includes(cmd) || (['bulk', 'monitor-action'].includes(cmd) && args[0] === 'retry')) && !isRunner && !runnerAlive()) {
     if (config.autoStartRunner || args.includes('--start')) return `${message} ${spawnRunner()}`;
     return `${message} No runner running / Kein Runner läuft. Start: ${brand.cli} run (oder --start).`;
   }
@@ -1104,6 +1118,7 @@ async function workCommand(src) {
 // Startet "ardai work …" als eigenen Hintergrundprozess (z. B. aus der Web-Oberfläche).
 let runnerSpawnedAt = 0;
 function spawnRunner(source = null) {
+  requireWorker();
   runnerSpawnedAt = Date.now();
   const logFile = path.join(runtimeDir, 'runner.log');
   fs.mkdirSync(runtimeDir, { recursive: true });
@@ -1170,6 +1185,7 @@ async function processSourceActions() {
 async function executeSourceAction(next) {
   // Discard legacy clean notifications without touching Jira.
   if (next.type === 'cleaned') { dropAction(next.id); return true; }
+  requireWorker();
   const rest = jiraRest();
   const agent = rest ? null : Object.keys(config.agents).find((n) => isAvailable(n));
   if (!rest && !agent) return false;
@@ -1249,6 +1265,7 @@ async function flushSourceActions() {
 }
 
 async function importTasks({ keys = [], jql = null, file = null, force = false }) {
+  requireWorker();
   if (!file) ({ keys, jql } = normalizeSource({ keys, jql }));
   // Local IDs never go through the external ticket source, including mixed work orders.
   const localIds = !file && !jql ? keys.filter((id) => taskById(id) && !KEY_RE.test(id)) : [];
@@ -1344,6 +1361,7 @@ function finishOrStayIdle(message) {
 }
 
 async function cmdRun(args, { source = null } = {}) {
+  requireWorker();
   if (reloadContext?.runner) source = reloadContext.source;
   const other = runnerAlive();
   if (other) { console.error(`Orchestrator läuft bereits (PID ${other}).`); process.exit(1); }
@@ -1520,6 +1538,7 @@ function checkpointRunning() {
 }
 
 async function cmdWork(args) {
+  requireWorker();
   const source = parseSource(args);
   if (!source.file) Object.assign(source, normalizeSource(source));
   // Läuft bereits ein ardai, den Auftrag an ihn übergeben statt abzubrechen.
@@ -1535,6 +1554,7 @@ async function cmdWork(args) {
 // ---------------------------------------------------------------- Web-Oberfläche
 
 function uiHtml(token, fragmentOnly) {
+  if (centralMode) return buildReportHtml(centralMonitor.view().state, { ...reportData(), ui: { t, token, lazy: true, runnerAlive: true, instance: String(process.pid) }, fragmentOnly });
   if (!isRunner) {
     reloadState();
     if (!runnerAlive() && refreshArchive()) save();
@@ -1570,6 +1590,18 @@ function uiToken() {
 }
 
 async function startUi({ open = false } = {}) {
+  if (centralMode && !centralMonitor) {
+    if (runnerAlive()) throw new Error('Vor Zentralmodus den lokalen Runner regulär beenden.');
+    centralMonitor = new CentralMonitor({ instances: () => instanceList().instances, self: selfId(), repository: () => normalizeRemote(remoteUrlOfRepo()),
+      pollMs: (config.central.pollSeconds || 10) * 1000,
+      call: (peer, name, params) => {
+        const token = peerToken(peerTokensFile(), peer.url);
+        if (!token) throw new Error('API-Token der Gegenstelle fehlt.');
+        return callRemote(peer.url, token, name, params, { timeoutMs: name === 'ardai_monitor_snapshot' ? 4000 : 15000 });
+      } });
+    centralMonitor.refresh().catch((error) => log('Zentralansicht:', error.message));
+    setInterval(() => centralMonitor.refresh().catch((error) => log('Zentralansicht:', error.message)), (config.central.pollSeconds || 10) * 1000).unref();
+  }
   const uiSettings = uiEnvironment(config.ui);
   if (args.includes('--lan')) uiSettings.host = '0.0.0.0';
   const uiTokenValue = uiToken();
@@ -1604,6 +1636,12 @@ async function startUi({ open = false } = {}) {
       return { id: projectIdentity(repoRoot), name: path.basename(repoRoot) };
     },
     onAction: async (action, body) => {
+      if (centralMode && ['stop', 'retry', 'clean', 'archive', 'unarchive'].includes(action)) {
+        const keys = body.tasks === undefined ? [body.task] : body.tasks;
+        const confirmed = action !== 'clean' || body.confirm === (body.tasks === undefined ? body.task : 'CLEAN');
+        return centralMonitor.act(action, keys, { confirm: confirmed });
+      }
+      if (centralMode && !['reload', 'instance-add', 'instance-remove', 'instance-token', 'instance-probe', 'project-open'].includes(action)) throw new Error('Diese Aktion ist im Zentralmodus nicht verfügbar.');
       if (action === 'draft') {
         if (!Array.isArray(body.args) || body.args.some((a) => typeof a !== 'string')) throw new Error('args: Liste von Zeichenketten erwartet.');
         return runDraft(body.args);
@@ -1688,7 +1726,7 @@ Gegenstelle gesperrt: ${result.remoteReleased.join(', ')}` : ''}`;
     },
   });
   uiPort = ui.port;
-  setInterval(() => { followTick().catch((err) => log('Übernahme:', err.message)); }, FOLLOW_POLL_MS).unref();
+  if (!centralMode) setInterval(() => { followTick().catch((err) => log('Übernahme:', err.message)); }, FOLLOW_POLL_MS).unref();
   fs.mkdirSync(runtimeDir, { recursive: true });
   writeJsonAtomic(path.join(runtimeDir, 'ui-endpoint.json'), { projectId: project.projectId, pid: process.pid, url: ui.url }, { mode: 0o600 });
   log(t('serve.url', { url: ui.url }));
@@ -1744,6 +1782,7 @@ function refineAgentName(family) {
 }
 
 async function runRefineAgent({ family, prompt, label }) {
+  requireWorker();
   const name = refineAgentName(family);
   if (!name) return { ok: false, error: `Kein verfügbarer ${family}-Agent (deaktiviert oder Kontingent erschöpft).` };
   const run = new AgentRun({
@@ -1791,12 +1830,14 @@ function draftOverview() {
 }
 
 async function doHandover(ids, options) {
+  requireWorker();
   const result = await handover(ids, handoverDeps(), options);
   return `${result.tasks.map((x) => `${x.draft} → ${x.task}${x.jira ? '' : ' (lokal, ohne Jira)'}`).join(', ')}: ${result.message}`;
 }
 
 // wait=true (CLI): Agentenaufträge abwarten und das Ergebnis ausgeben; sonst sofort zurückkehren (Web).
 async function runDraft(a, { wait = false } = {}) {
+  requireWorker();
   const [sub, ...rest] = a;
   const dir = draftsPath();
   recoverOrphanedJobs(dir); // unterbrochene Aufträge (Neustart) aufräumen, bevor etwas Neues beginnt
@@ -1902,6 +1943,63 @@ async function releaseState(ids, to) {
   return preview;
 }
 
+async function consoleSnapshot() {
+  const registered = describeInstances(instanceList().instances);
+  const repository = normalizeRemote(remoteUrlOfRepo());
+  if (centralMode) {
+    await centralMonitor.refresh();
+    const view = centralMonitor.view();
+    return { version: 1, repository, mode: 'central', self: selfId(), at: nowIso(),
+      instances: view.instances.map((peer) => ({ ...registered.find((item) => item.id === peer.id), ...peer })), tasks: view.state.tasks, usage: view.usage };
+  }
+  const snapshot = monitorSnapshot();
+  const own = registered.find((peer) => peer.id === selfId()) || { id: selfId(), name: selfId() };
+  return { version: 1, repository, mode: 'worker', self: selfId(), at: nowIso(),
+    instances: [{ ...own, self: true, online: true, runner: snapshot.runner, at: Date.now(), running: snapshot.tasks.filter((task) => task.status === 'running').length }, ...registered.filter((peer) => peer.id !== selfId())],
+    tasks: snapshot.tasks.map((task) => ({ ...task, remoteTaskId: task.id, instanceId: selfId(), instanceName: own.name, remoteAvailable: true, remoteActions: monitorActions(task) })), usage: snapshot.usage };
+}
+
+async function consoleAction({ action, task, repository, confirm }) {
+  if (confirm !== true) throw new Error('Bestätigung fehlt.');
+  if (!sameRepository(repository, normalizeRemote(remoteUrlOfRepo()))) throw new Error('Projekt stimmt nicht überein.');
+  return centralMode ? centralMonitor.act(action, [task], { confirm: true }) : sendOrApply('monitor-action', [action, task, repository]);
+}
+
+function manageInstance(action, input) {
+  if (!sameRepository(input.repository, normalizeRemote(remoteUrlOfRepo()))) throw new Error('Projekt stimmt nicht überein.');
+  if (input.confirm !== true) throw new Error('Bestätigung fehlt.');
+  if (action === 'add') {
+    const url = new URL(input.url);
+    if (url.username || url.password) throw new Error('Keine Zugangsdaten in der Adresse verwenden.');
+    let created;
+    changeInstances((list) => {
+      const next = withInstance(list, input);
+      created = next.at(-1);
+      return next;
+    }, `ardai: Instanz ${String(input.name).slice(0, 80)} eintragen`);
+    return { id: created.id, message: 'Instanz eingetragen und gemeinsame Registry aktualisiert.' };
+  }
+  const peer = instanceById(input.id);
+  if (action === 'remove') {
+    if (peer.id === selfId()) throw new Error('Die verbundene Instanz nicht über sich selbst entfernen.');
+    changeInstances((list) => withoutInstance(list, peer.id), `ardai: Instanz ${peer.id} entfernen`);
+    return { message: 'Registrierung entfernt. Aufgaben und laufende Instanz bleiben unverändert.' };
+  }
+  if (action === 'token') {
+    setPeerToken(peerTokensFile(), peer.url, input.token);
+    return { message: 'API-Token auf der verbundenen Instanz gespeichert.' };
+  }
+  throw new Error('Unbekannte Instanzaktion.');
+}
+
+function monitorSnapshot() {
+  requireWorker();
+  const fresh = isRunner ? state : loadState(stateFile);
+  const tasks = fresh.tasks.map((task) => Object.fromEntries(['id', 'title', 'status', 'epic', 'jiraSize', 'branch', 'assignedAgent', 'lastAgent', 'preferredAgent', 'agentPinned', 'archivedAt', 'lastNote', 'attempts', 'startedAt'].filter((key) => task[key] !== undefined).map((key) => [key, task[key]])));
+  return { version: 1, repository: normalizeRemote(remoteUrlOfRepo()), instance: selfId(), at: nowIso(), runner: isRunner || Boolean(runnerAlive()), tasks,
+    usage: Object.fromEntries(Object.entries(projectUsage(logDir, config.agents).tasks).filter(([id]) => tasks.some((task) => task.id === id))) };
+}
+
 function statusSummary() {
   const fresh = isRunner ? state : loadState(stateFile);
   const now = Date.now();
@@ -1945,8 +2043,8 @@ function createMcpServer() {
   if (!token) return null;
   let origin = null;
   try { origin = process.env.ARDAI_PUBLIC_URL ? new URL(process.env.ARDAI_PUBLIC_URL).origin : null; } catch { /* durch createAuth gemeldet */ }
-  const api = { runDraft, overview: draftOverview, getDraft: (id) => loadDraft(draftsPath(), id), status: statusSummary, mainAhead: mcpMainAhead, exportState, importState, releaseState, pullBegin, pullEnd, stopRunning,
-    mergeMain: () => sendOrApply('merge-main', []), task: (cmd, a) => sendOrApply(cmd, a) };
+  const api = { runDraft, overview: draftOverview, getDraft: (id) => loadDraft(draftsPath(), id), status: statusSummary, consoleSnapshot, consoleAction, instances: (refresh) => ({ self: selfId(), repository: normalizeRemote(remoteUrlOfRepo()), ...instanceList(refresh), instances: describeInstances(instanceList().instances) }), manageInstance, monitorSnapshot, monitorAction: (action, task, repository) => sendOrApply('monitor-action', [action, task, repository]), mainAhead: mcpMainAhead, exportState, importState, releaseState, pullBegin, pullEnd, stopRunning,
+    mergeMain: () => sendOrApply('merge-main', []), task: (cmd, a) => { requireWorker(); return sendOrApply(cmd, a); } };
   return createMcp({ token, tools: buildTools(api), allowedOrigins: origin ? [origin] : [], log, audit: mcpAudit, serverInfo: { name: 'ardai', version: '1.0.0' },
     instructions: 'ardai orchestriert Coding-Agenten (Claude, Codex) in eigenen Git-Branches und erfasst Anforderungen als Ticket-Entwürfe (Chat, Verfeinerung, Codex-Review, Freigabe, Übergabe an Jira). Werkzeuge mit Wirkung nach außen verlangen confirm=true erst nach ausdrücklicher Bestätigung des Menschen.' });
 }
@@ -2093,7 +2191,7 @@ function instancesOverview({ refresh = false } = {}) {
   const fresh = freshState();
   const { instances, error } = instanceList(refresh);
   const follow = readJson(followFile, null);
-  return { self: selfId(), file: path.basename(instancesFile(repoRoot)), instances: describeInstances(instances).map((x) => {
+  return { centralMode, self: selfId(), file: path.basename(instancesFile(repoRoot)), instances: describeInstances(instances).map((x) => {
       if (x.self) return x;
       const entry = probeCache.get(x.url);
       if (!entry?.pending && (refresh || !entry || Date.now() - entry.at > PROBE_TTL_MS)) refreshProbe(x.url);
@@ -2249,6 +2347,7 @@ async function cmdLog(args) {
 }
 
 function cmdInit() {
+  requireWorker();
   // The bundled hook is a tool asset; a custom hook is project-relative.
   const hookSrc = config.hooks.prePush
     ? path.resolve(repoRoot, config.hooks.prePush)

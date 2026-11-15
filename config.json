@@ -124,5 +124,9 @@
     "codex2": {
       "extends": "codex"
     }
+  },
+  "central": {
+    "enabled": false,
+    "pollSeconds": 10
   }
 }

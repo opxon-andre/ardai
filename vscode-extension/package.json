@@ -1,0 +1,226 @@
+{
+  "name": "ardai-control",
+  "displayName": "ardai Control",
+  "description": "Native Aufgaben- und Instanzverwaltung für ardai-Worker und Zentralen.",
+  "version": "0.1.0",
+  "publisher": "opxon",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./src/extension.cjs",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/opxon-andre/ardai.git",
+    "directory": "vscode-extension"
+  },
+  "scripts": {
+    "test": "node --test ../test/vscode-extension.test.mjs",
+    "package": "python3 scripts/package.py"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "ardai.connect",
+        "title": "Verbinden",
+        "category": "ardai",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "ardai.disconnect",
+        "title": "Verbindung trennen",
+        "category": "ardai",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "ardai.refresh",
+        "title": "Aktualisieren",
+        "category": "ardai",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ardai.filterInstances",
+        "title": "Instanzfilter",
+        "category": "ardai",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "ardai.instance.add",
+        "title": "Instanz anlegen",
+        "category": "ardai",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ardai.instance.remove",
+        "title": "Instanz entfernen",
+        "category": "ardai",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "ardai.instance.token",
+        "title": "API-Token setzen",
+        "category": "ardai",
+        "icon": "$(key)"
+      },
+      {
+        "command": "ardai.task.details",
+        "title": "Aufgabendetails",
+        "category": "ardai",
+        "icon": "$(info)"
+      },
+      {
+        "command": "ardai.task.stop",
+        "title": "Aufgabe stoppen",
+        "category": "ardai",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "ardai.task.retry",
+        "title": "Aufgabe fortsetzen",
+        "category": "ardai",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "ardai.task.clean",
+        "title": "Aufgabe verwerfen (Clean)",
+        "category": "ardai",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "ardai.task.archive",
+        "title": "Aufgabe archivieren",
+        "category": "ardai",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "ardai.task.unarchive",
+        "title": "Aufgabe wiederherstellen",
+        "category": "ardai",
+        "icon": "$(discard)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ardai",
+          "title": "ardai",
+          "icon": "media/ardai.svg"
+        }
+      ]
+    },
+    "views": {
+      "ardai": [
+        {
+          "id": "ardai.tasks",
+          "name": "Aufgaben"
+        },
+        {
+          "id": "ardai.instances",
+          "name": "Instanzen"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "ardai.tasks",
+        "contents": "[Mit ardai verbinden](command:ardai.connect)\nNative Steuerung einer Zentrale oder eines Workers."
+      }
+    ],
+    "configuration": {
+      "title": "ardai",
+      "properties": {
+        "ardai.refreshSeconds": {
+          "type": "number",
+          "default": 10,
+          "minimum": 5,
+          "maximum": 300,
+          "description": "Abstand automatischer Statusabrufe.",
+          "scope": "window"
+        },
+        "ardai.showArchived": {
+          "type": "boolean",
+          "default": false,
+          "description": "Archivierte Aufgaben im Aufgabenbaum anzeigen."
+        }
+      }
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "ardai.connect",
+          "when": "view == ardai.tasks",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ardai.refresh",
+          "when": "view == ardai.tasks || view == ardai.instances",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ardai.filterInstances",
+          "when": "view == ardai.tasks",
+          "group": "navigation@3"
+        },
+        {
+          "command": "ardai.instance.add",
+          "when": "view == ardai.instances",
+          "group": "navigation@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ardai.instance.token",
+          "when": "view == ardai.instances && viewItem == ardaiInstance",
+          "group": "instance@0"
+        },
+        {
+          "command": "ardai.instance.remove",
+          "when": "view == ardai.instances && viewItem == ardaiInstance",
+          "group": "instance@1"
+        },
+        {
+          "command": "ardai.task.stop",
+          "when": "view == ardai.tasks && viewItem =~ /\\.stop(\\.|$)/",
+          "group": "task@0"
+        },
+        {
+          "command": "ardai.task.retry",
+          "when": "view == ardai.tasks && viewItem =~ /\\.retry(\\.|$)/",
+          "group": "task@1"
+        },
+        {
+          "command": "ardai.task.clean",
+          "when": "view == ardai.tasks && viewItem =~ /\\.clean(\\.|$)/",
+          "group": "task@2"
+        },
+        {
+          "command": "ardai.task.archive",
+          "when": "view == ardai.tasks && viewItem =~ /\\.archive(\\.|$)/",
+          "group": "task@3"
+        },
+        {
+          "command": "ardai.task.unarchive",
+          "when": "view == ardai.tasks && viewItem =~ /\\.unarchive(\\.|$)/",
+          "group": "task@4"
+        }
+      ]
+    }
+  }
+}

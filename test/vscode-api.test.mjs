@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { callRemote } from '../lib/state-transfer.mjs';
+
+const cli = fileURLToPath(new URL('../orchestrator.mjs', import.meta.url));
+const token = 'vscode-api-test-token-0123456789012345';
+async function freePort() {
+  const server = net.createServer(); await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port; await new Promise((r) => server.close(r)); return port;
+}
+
+test('native client API manages the shared Git registry without changing tasks or revealing tokens', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ardai-vscode-api-'));
+  const repo = path.join(root, 'project'), remote = path.join(root, 'upstream.git'); fs.mkdirSync(repo);
+  let child;
+  t.after(async () => { if (child && child.exitCode === null && child.signalCode === null) { child.kill(); await new Promise((r) => child.once('exit', r)); } fs.rmSync(root, { recursive: true, force: true }); });
+  const git = (cwd, ...args) => { const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim(); };
+  git(root, 'init', '--bare', '-b', 'main', remote);
+  git(repo, 'init', '-b', 'main'); git(repo, 'config', 'user.name', 'Test'); git(repo, 'config', 'user.email', 'test@example.invalid'); git(repo, 'config', 'commit.gpgsign', 'false');
+  fs.writeFileSync(path.join(repo, 'project.txt'), 'test'); git(repo, 'add', 'project.txt'); git(repo, 'commit', '-m', 'fixture');
+  git(repo, 'remote', 'add', 'origin', remote); git(repo, 'push', '-u', 'origin', 'main');
+  const port = await freePort(), url = `http://127.0.0.1:${port}`;
+  fs.writeFileSync(path.join(repo, 'ardai.config.json'), JSON.stringify({ schemaVersion: 2, runtimeDir: 'runtime', central: { enabled: true }, ui: { port } }));
+  fs.mkdirSync(path.join(repo, 'runtime'));
+  const state = { tasks: [], agents: {}, questions: [], testResults: [], nextQuestion: 1 };
+  const stateFile = path.join(repo, 'runtime', 'state.json'); fs.writeFileSync(stateFile, JSON.stringify(state));
+  const peerTokens = path.join(root, 'peer-tokens.json');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ARDAI_|ORCHESTRATOR_|ANTHROPIC_|CLAUDE_CODE_|CODEX_API_KEY|GIT_)/.test(key)));
+  Object.assign(env, { ARDAI_API_TOKEN: token, ARDAI_UI_TOKEN: 'vscode-ui-test-token-012345678901234', ARDAI_PEER_TOKENS_FILE: peerTokens, ARDAI_INSTANCE_ID: 'test-hub', ARDAI_AGENT_NICE: '0' });
+  child = spawn(process.execPath, [cli, 'serve', '--no-open'], { cwd: repo, env, windowsHide: true });
+  let output = ''; child.stdout.on('data', (s) => { output += s; }); child.stderr.on('data', (s) => { output += s; });
+  const deadline = Date.now() + 15000;
+  while (!output.includes(url) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 30));
+  assert.ok(output.includes(url), output);
+  const call = (name, args = {}) => callRemote(url, token, name, args);
+  const initial = await call('ardai_console_snapshot');
+  assert.equal(initial.mode, 'central'); assert.deepEqual(initial.tasks, []);
+  const repository = initial.repository;
+  await assert.rejects(call('ardai_instance_add', { name: 'Worker', url: 'http://127.0.0.1:1', repository, confirm: false }), /Bestätigung/);
+  await assert.rejects(call('ardai_instance_add', { name: 'Worker', url: 'http://127.0.0.1:1', repository: 'wrong/project', confirm: true }), /Projekt/);
+  const added = await call('ardai_instance_add', { name: 'Worker', url: 'http://127.0.0.1:1', repository, confirm: true });
+  assert.equal(added.id, 'worker');
+  const registered = JSON.parse(git(repo, 'show', 'origin/main:ardai.instances.json'));
+  assert.equal(registered.instances[0].id, 'worker');
+  const peerToken = 'private-peer-token-012345678901234567890';
+  await call('ardai_instance_token', { id: 'worker', token: peerToken, repository, confirm: true });
+  assert.ok(fs.readFileSync(peerTokens, 'utf8').includes(peerToken));
+  const listed = await call('ardai_instances_list', { refresh: true });
+  assert.equal(listed.instances[0].hasToken, true);
+  assert.equal(JSON.stringify(listed).includes(peerToken), false);
+  assert.equal(git(repo, 'show', 'origin/main:ardai.instances.json').includes(peerToken), false);
+  const current = await call('ardai_console_snapshot');
+  assert.equal(current.instances[0].id, 'worker');
+  assert.equal(JSON.stringify(current).includes(peerToken), false);
+  await assert.rejects(call('ardai_instance_remove', { id: 'worker', repository, confirm: false }), /Bestätigung/);
+  await call('ardai_instance_remove', { id: 'worker', repository, confirm: true });
+  assert.deepEqual((await call('ardai_instances_list')).instances, []);
+  assert.deepEqual(JSON.parse(git(repo, 'show', 'origin/main:ardai.instances.json')).instances, []);
+  assert.deepEqual(JSON.parse(fs.readFileSync(stateFile)), state);
+  assert.equal(fs.existsSync(path.join(repo, 'runtime', 'run.lock')), false);
+});

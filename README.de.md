@@ -2,6 +2,10 @@
 
 [English](README.md) · [Konfiguration und Migration](CONFIGURATION.md) · [Agentenprotokoll](AGENT_PROTOCOL.md)
 
+Die [Zentralansicht](CENTRAL.md) zeigt und steuert Worker desselben Projekts ohne eigene lokale Agenten (`central.enabled: true`, Start mit `ardai serve`).
+
+Eine [native VS-Code-Erweiterung](vscode-extension/README.md) bietet Aufgabensteuerung und gemeinsame Instanzverwaltung direkt in der Seitenleiste.
+
 ## Zweck
 
 ardai steuert Claude Code und Codex unbeaufsichtigt über ihre CLIs in getrennten Git-Worktrees.
@@ -289,6 +293,9 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `hooks.prePush` | `null` | Eigener projektrelativer Hook oder null für den mitgelieferten Hook; init kopiert ihn. |
 | `jiraBaseUrl` | `""` | Jira-Basis-URL für Ticketlinks; pro Projekt setzen. |
 | `language` | `"de"` | Sprache für Konsole, Berichte und UI: de oder en. |
+| `central` | Objekt (siehe Unterfelder) | Reine Zentralansicht; Einrichtung siehe [CENTRAL.md](CENTRAL.md). |
+| `central.enabled` | `false` | Instanzen anzeigen und steuern, ohne lokale Runner oder Agenten. |
+| `central.pollSeconds` | `10` | Abstand der Statusabrufe in Sekunden (2–300). |
 | `ui` | Objekt (siehe Unterfelder) | Einstellungen der lokalen Weboberfläche. |
 | `ui.enabled` | `true` | UI automatisch mit run/work starten. |
 | `ui.port` | `4711` | Lokaler HTTP-Port. |

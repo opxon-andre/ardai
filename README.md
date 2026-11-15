@@ -2,6 +2,10 @@
 
 [Deutsch](README.de.md) · [Configuration and migration details](CONFIGURATION.md) · [Agent protocol](AGENT_PROTOCOL.md)
 
+The [central dashboard](CENTRAL.md) aggregates workers of the same repository and forwards ticket actions without running local agents (`central.enabled: true`, start with `ardai serve`). Worker MCP endpoints must support the monitor tools.
+
+The [native VS Code extension](vscode-extension/README.md) provides task controls and shared instance management in the sidebar.
+
 ## Purpose
 
 ardai coordinates unattended Claude Code and Codex CLI work in separate Git worktrees.
@@ -287,6 +291,9 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `hooks.prePush` | `null` | Custom project-relative hook or null for bundled hook; copied by init. |
 | `jiraBaseUrl` | `""` | Jira base URL for ticket links; set per project. |
 | `language` | `"de"` | Console/report/UI language: de or en. |
+| `central` | object (see child fields) | Monitoring-only dashboard; see [CENTRAL.md](CENTRAL.md). |
+| `central.enabled` | `false` | Aggregate workers and forward actions without local runners or agents. |
+| `central.pollSeconds` | `10` | Remote snapshot interval in seconds (2–300). |
 | `ui` | object (see child fields) | Local web UI settings. |
 | `ui.enabled` | `true` | Automatically start UI with run/work. |
 | `ui.port` | `4711` | Local HTTP port. |

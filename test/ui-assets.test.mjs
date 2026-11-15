@@ -112,7 +112,7 @@ test('task sorting handles natural ticket order, all fields, reset and live refr
     { ticket: 'DEV-1', epic: '', agent: '', status: 'Fertig' },
   ];
   function render() {
-    body = { rows: tasks.map((task) => ({ checked: true, getAttribute: (key) => task[key.slice('data-sort-'.length)] })),
+    body = { rows: tasks.map((task) => ({ checked: true, getAttribute: (key) => key === 'data-task-status' ? ({ Bereit: 'ready', 'Läuft': 'running', Fertig: 'done' })[task.status] : task[key.slice('data-sort-'.length)] })),
       appendChild(row) { this.rows.splice(this.rows.indexOf(row), 1); this.rows.push(row); } };
     buttons = Object.fromEntries(['ticket', 'epic', 'agent', 'status'].map((field) => [field, {
       parentNode: { setAttribute(key, value) { this[key] = value; } }, mark: {},
@@ -151,7 +151,7 @@ test('task sorting handles natural ticket order, all fields, reset and live refr
   buttons.agent.click();
   assert.deepEqual(order(), ['DEV-2', 'DEV-10', 'DEV-1']);
   buttons.status.click();
-  assert.deepEqual(order(), ['DEV-10', 'DEV-1', 'DEV-2']);
+  assert.deepEqual(order(), ['DEV-10', 'DEV-2', 'DEV-1']);
   buttons.ticket.click();
   interval();
   await new Promise((resolve) => setImmediate(resolve));
@@ -276,4 +276,79 @@ test('task details clamp and expand text, keep actions, close and restore focus'
   close.events.click();
   assert.equal(dialog.removed, true);
   assert.equal(opener.focused, true);
+});
+
+test('central instance filter persists and limits select-all and bulk actions to visible rows', async () => {
+  function element(attrs = {}) {
+    return { attrs, checked: false, listeners: {},
+      getAttribute(key) { return this.attrs[key] ?? null; },
+      addEventListener(type, fn) { this.listeners[type] = fn; }, closest() { return this; } };
+  }
+  const rows = ['a', 'b'].map((id) => element({ 'data-instance': id }));
+  const boxes = ['a', 'b'].map((id, i) => {
+    const box = element({ 'data-archive-task': id + '-ticket', 'data-bulk-actions': 'archive retry', 'data-task-label': id + ': TASK-1' });
+    box.closest = () => rows[i]; return box;
+  });
+  const filter = element(); filter.options = [{ value: '' }, { value: 'a' }, { value: 'b' }];
+  const all = element(), archive = element({ 'data-action': 'archive-selected' }), count = element();
+  const requests = [], storage = new Map([['ardai-central-filter', 'a']]);
+  let click;
+  vm.runInNewContext(UI_SCRIPT, {
+    window: { ORCHESTRATOR: { texts: { error: 'Error' } }, scrollTo() {} },
+    sessionStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    localStorage: { getItem: () => null }, setInterval() {}, setTimeout() {}, clearTimeout() {},
+    document: {
+      querySelectorAll: (q) => q === 'input[data-archive-task]' ? boxes : q === 'tr[data-instance]' ? rows : [],
+      querySelector: (q) => ({ '[data-central-filter]': filter, 'input[data-archive-all]': all,
+        'button[data-action="archive-selected"]': archive, '[data-archive-count]': count })[q] || null,
+      getElementById: (id) => id === 'toast' ? {} : id === 'app' ? {} : null,
+      addEventListener: (type, fn) => { if (type === 'click') click = fn; },
+    },
+    fetch: async (url, options) => {
+      if (url === 'fragment') return { ok: true, text: async () => '' };
+      requests.push(JSON.parse(options.body)); return { json: async () => ({ ok: true }) };
+    },
+  });
+  assert.equal(filter.value, 'a'); assert.equal(rows[1].hidden, true);
+  all.checked = true; all.listeners.change();
+  assert.equal(boxes[0].checked, true); assert.equal(boxes[1].checked, false);
+  click({ target: archive }); await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, [{ tasks: ['a-ticket'] }]);
+  filter.value = 'b'; filter.listeners.change();
+  assert.equal(storage.get('ardai-central-filter'), 'b');
+  assert.equal(rows[0].hidden, true); assert.equal(rows[1].hidden, false);
+  assert.equal(count.textContent, 0);
+});
+
+test('status sorting groups ready, running, other states and done and reverses on every click', () => {
+  const tasks = [
+    ['done', 'Fertig'], ['failed', 'Fehlgeschlagen'], ['running', 'Läuft'],
+    ['ready', 'Bereit'], ['stopped', 'Gestoppt'], ['handed-over', 'Übergeben'], ['unknown', 'Zukunftsstatus'],
+  ];
+  const storage = new Map(); let body, button;
+  function render() {
+    body = { rows: tasks.map(([code, label]) => ({ code, getAttribute: (key) => key === 'data-task-status' ? code : label })),
+      appendChild(row) { this.rows.splice(this.rows.indexOf(row), 1); this.rows.push(row); } };
+    button = { parentNode: { setAttribute() {} }, getAttribute: () => 'status', querySelector: () => ({}), addEventListener(type, fn) { this[type] = fn; } };
+  }
+  render();
+  const context = { document: { querySelector: (q) => q === '#sec-tasks table' ? { querySelector: () => body, querySelectorAll: () => [button] } : null,
+    querySelectorAll: () => [], getElementById: () => null },
+    localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    sessionStorage: { getItem: () => null }, window: {}, setTimeout() {} };
+  const script = STATIC_SCRIPT.replace('__REFRESH__', '60');
+  vm.runInNewContext(script, context);
+  button.click();
+  const asc = body.rows.map((row) => row.code);
+  assert.deepEqual(asc, ['ready', 'running', 'failed', 'stopped', 'handed-over', 'unknown', 'done']);
+  button.click();
+  assert.deepEqual(body.rows.map((row) => row.code), [...asc].reverse());
+  assert.equal(JSON.parse(storage.get('ardai-task-sort')).direction, 'desc');
+  render(); vm.runInNewContext(script, context);
+  assert.deepEqual(body.rows.map((row) => row.code), [...asc].reverse(), 'direction survives a page refresh');
+  button.click();
+  assert.deepEqual(body.rows.map((row) => row.code), asc);
+  assert.equal(JSON.parse(storage.get('ardai-task-sort')).direction, 'asc');
+  button.click();
+  assert.deepEqual(body.rows.map((row) => row.code), [...asc].reverse());
 });

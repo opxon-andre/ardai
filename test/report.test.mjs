@@ -200,3 +200,35 @@ test('Size between title and Epic displays the actual Jira value, never the infe
   assert.match(html, /<td>-<\/td><td>EPIC-3<\/td>/);
   assert.match(html, /<td>&lt;XL&gt;<\/td><td>EPIC-4<\/td>/);
 });
+
+test('central view shows ticket IDs and instance attribution without local worker controls', () => {
+  const html = buildReportHtml({ tasks: [
+    { id: 'opaque-a', remoteTaskId: 'TASK-1', title: 'A', status: 'stopped', lastAgent: 'codex', instanceName: 'Berlin', instanceId: 'a', remoteAvailable: true, remoteActions: ['retry', 'clean'] },
+    { id: 'opaque-b', remoteTaskId: 'TASK-1', title: 'B', status: 'running', assignedAgent: 'claude', instanceName: 'Laptop', instanceId: 'b', remoteAvailable: false, remoteActions: [] },
+  ] }, { centralMode: true, centralInstances: [{ id: 'a', name: 'Berlin', online: true, runner: true, running: 0 }, { id: 'b', name: 'Laptop', online: false, running: 1 }],
+    fragmentOnly: true, ui: { t: makeT('de'), instance: 'hub' } });
+  assert.match(html, /data-central-filter/);
+  assert.match(html, /codex<div class="muted">Berlin/);
+  assert.match(html, /class="task-ticket">TASK-1/);
+  assert.match(html, /data-task="opaque-a" data-display-task="TASK-1"/);
+  assert.doesNotMatch(html, /data-action="stop" data-task="opaque-b"/);
+  assert.doesNotMatch(html, /id="newjob"|data-action="stop-all"/);
+  assert.match(html, /nicht erreichbar \/ veraltet/);
+});
+
+test('statistics messages share the capacity heading and never add a paragraph during refresh', () => {
+  const states = [
+    [{ statisticsLoading: true }, 'Statistik lädt …', 'Verbrauch, Kontingente und Qualität werden im Hintergrund geladen …'],
+    [{ error: true }, 'Statistik nicht verfügbar', 'Statistik derzeit nicht verfügbar; erneuter Versuch beim nächsten Aktualisieren.'],
+    [{}, '', ''],
+  ];
+  for (const [options, visible, accessible] of states) {
+    const html = buildReportHtml({}, { fragmentOnly: true, ...options });
+    const heading = html.match(/<div class="capacity-heading">([\s\S]*?)<\/div>/)?.[1];
+    assert.ok(heading);
+    assert.match(heading, /^<h2>Agenten und Kapazität<\/h2><span /);
+    assert.ok(heading.includes(`aria-label="${accessible}"`));
+    assert.ok(heading.includes(`>${visible}</span>`));
+    assert.doesNotMatch(html, /<p[^>]*role="status">(?:Verbrauch|Statistik derzeit)/);
+  }
+});

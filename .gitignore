@@ -45,3 +45,5 @@ todo/
 
 # Private deployment notes (the public CONTAINER.md is the generic version)
 CONTAINER.local.md
+
+vscode-extension/dist/
