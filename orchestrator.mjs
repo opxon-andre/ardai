@@ -20,6 +20,7 @@ import { runSourceAction, killTree, isAlive } from './lib/sources.mjs';
 import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest } from './lib/jira-import.mjs';
+import { EMBED_SCRIPT, embedOptions } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
@@ -376,6 +377,31 @@ async function refreshCodeGraph(wt) {
   const res = await shAsync(py, ['-m', 'code_review_graph', hasGraph ? 'update' : 'build', '--repo', wt], { check: false, timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 });
   if (res.code !== 0) log(`code-review-graph ${hasGraph ? 'update' : 'build'} in ${wt} fehlgeschlagen:`, (res.stderr || res.stdout).split('\n').slice(-2).join(' '));
   else log(`${path.basename(wt)}: Code Review Graph nach ${((performance.now() - started) / 1000).toFixed(1)} s bereit.`);
+  if (res.code === 0) await refreshEmbeddings(py, wt);
+}
+
+// Embeddings auffrischen (nur geänderte Knoten). Der Agentenstart wartet höchstens embedWaitSeconds; dauert es länger
+// (z. B. der erste Lauf eines Worktrees ohne Vektoren, ca. 1½–2 h), läuft der Job im Hintergrund weiter. Fehler sind nicht fatal.
+const embedJobs = new Map(); // Worktree -> laufender Job
+async function refreshEmbeddings(py, wt) {
+  const opts = embedOptions(config.codeGraph);
+  if (!opts.enabled) return;
+  const name = path.basename(wt);
+  if (embedJobs.has(wt)) { log(`${name}: Embeddings werden bereits aufgefrischt.`); return; }
+  const started = performance.now();
+  const job = shAsync(py, ['-c', EMBED_SCRIPT, wt], { check: false, timeout: opts.timeoutMinutes * 60_000, maxBuffer: 16 * 1024 * 1024 })
+    .then((r) => {
+      const secs = ((performance.now() - started) / 1000).toFixed(0);
+      const lastLine = (text) => String(text || '').trim().split(/\r?\n/).pop();
+      if (r.code === 0) log(`${name}: Embeddings aufgefrischt (${lastLine(r.stdout)}, ${secs} s).`);
+      else log(`${name}: Embeddings fehlgeschlagen:`, String(r.stderr || r.stdout || `Exit ${r.code}`).trim().split(/\r?\n/).slice(-2).join(' '));
+    })
+    .catch((err) => log(`${name}: Embeddings fehlgeschlagen:`, err.message))
+    .finally(() => embedJobs.delete(wt));
+  embedJobs.set(wt, job);
+  log(`${name}: Embeddings auffrischen …`);
+  const finished = await Promise.race([job.then(() => true), new Promise((r) => setTimeout(() => r(false), opts.waitSeconds * 1000).unref())]);
+  if (!finished) log(`${name}: Embeddings laufen im Hintergrund weiter, der Agent startet jetzt.`);
 }
 
 // Copy only the configured, git-ignored local test secrets for phase tests.

@@ -397,6 +397,9 @@ Optionale Laufzeit-/Loader-Einstellungen außerhalb der rohen Default-Config:
 | `source.reviewStatus` | `"In Review"` | Status nach erfolgreichem Merge, mit Kommentar (nur REST). |
 | `source.todoStatus` | `"To Do"` | Legacy-Einstellung; clean verändert Jira nicht. |
 | `source.failedLabel` | `"AC:Issue"` | Label, wenn eine Aufgabe aufgegeben wird (nur REST). |
+| `codeGraph.embed` | `true` | Nach erfolgreichem Graph-Update/-Build die Embeddings auffrischen (nur geänderte Knoten), wenn `CRG_OPENAI_BASE_URL` in der Umgebung gesetzt ist. Fehler werden protokolliert und blockieren den Agentenstart nie. |
+| `codeGraph.embedWaitSeconds` | `120` | Wie lange der Agentenstart auf die Auffrischung wartet; ein längerer Lauf (z. B. der erste eines Worktrees, 1½–2 h) läuft im Hintergrund weiter. |
+| `codeGraph.embedTimeoutMinutes` | `240` | Hartes Zeitlimit eines Embedding-Jobs. |
 | `codeGraph.python` | `unset` | Python-Programm mit installiertem code_review_graph; %VARIABLE% möglich. Build/Update je Worktree, MCP mit auto-watch. |
 | `contextDocs[].path` | `unset` | Projektrelative Dokumentreferenz; Agent erhält Leseauftrag. |
 | `contextDocs[].note` | `unset` | Optionaler Kontexthinweis, etwa zu ignorierende überholte Abschnitte. |
