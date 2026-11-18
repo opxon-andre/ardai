@@ -22,7 +22,7 @@ import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/jira-import.mjs';
 import { createTriage, duplicatesOf } from './lib/triage.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
-import { EMBED_SCRIPT, embedOptions } from './lib/code-graph-embed.mjs';
+import { EMBED_SCRIPT, embedOptions, parseEmbedSummary, describeEmbedSummary, needsEmbedding, externalRefreshRunning } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
@@ -374,41 +374,85 @@ async function startTask(agent, task) {
 
 // Graph vor jedem Lauf auf den Stand des Task-Branches bringen: beim ersten
 // Mal Vollaufbau (~25 s), danach inkrementell (~1 s). Fehler sind nicht fatal,
-// der Agent arbeitet dann eben ohne aktuellen Graphen.
-async function refreshCodeGraph(wt) {
-  const py = config.codeGraph?.python && expandEnv(config.codeGraph.python);
-  if (!py) return;
-  const hasGraph = fs.existsSync(path.join(wt, '.code-review-graph', 'graph.db'));
-  const started = performance.now();
-  log(`${path.basename(wt)}: Code Review Graph ${hasGraph ? 'aktualisieren' : 'aufbauen'} …`);
-  const res = await shAsync(py, ['-m', 'code_review_graph', hasGraph ? 'update' : 'build', '--repo', wt], { check: false, timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 });
-  if (res.code !== 0) log(`code-review-graph ${hasGraph ? 'update' : 'build'} in ${wt} fehlgeschlagen:`, (res.stderr || res.stdout).split('\n').slice(-2).join(' '));
-  else log(`${path.basename(wt)}: Code Review Graph nach ${((performance.now() - started) / 1000).toFixed(1)} s bereit.`);
-  if (res.code === 0) await refreshEmbeddings(py, wt);
+// der Agent arbeitet dann eben ohne aktuellen Graphen. Je Worktree läuft höchstens eine Auffrischung: wer währenddessen
+// startet (Agent, Merge-Nachlauf), wartet auf dieselbe statt doppelt zu rechnen.
+const graphJobs = new Map(); // Worktree -> laufende Auffrischung
+// background: Nachlauf nach einem Merge, ohne auf die Embeddings zu warten. Läuft schon eine Auffrischung, folgt die neue danach
+// (der Worktree kann inzwischen auf einem anderen Stand sein).
+function refreshCodeGraph(wt, { background = false } = {}) {
+  if (!config.codeGraph?.python) return Promise.resolve();
+  const previous = graphJobs.get(wt);
+  const job = (async () => {
+    if (previous) await previous.catch(() => {});
+    await refreshCodeGraphNow(wt, { background });
+  })().finally(() => { if (graphJobs.get(wt) === job) graphJobs.delete(wt); });
+  graphJobs.set(wt, job);
+  return job;
 }
 
-// Embeddings auffrischen (nur geänderte Knoten). Der Agentenstart wartet höchstens embedWaitSeconds; dauert es länger
-// (z. B. der erste Lauf eines Worktrees ohne Vektoren, ca. 1½–2 h), läuft der Job im Hintergrund weiter. Fehler sind nicht fatal.
+async function refreshCodeGraphNow(wt, { background = false } = {}) {
+  const py = expandEnv(config.codeGraph.python);
+  const name = path.basename(wt);
+  // Die Git-Hooks außerhalb von ardai (graph-refresh.py) halten den Graphen ereignisgetrieben aktuell: nicht doppelt rechnen.
+  const external = externalRefreshRunning(wt);
+  if (external) { log(`${name}: externer Graph-Refresh läuft (PID ${external}), eigene Auffrischung entfällt.`); return; }
+  const hasGraph = fs.existsSync(path.join(wt, '.code-review-graph', 'graph.db'));
+  const started = performance.now();
+  log(`${name}: Code Review Graph ${hasGraph ? 'aktualisieren' : 'aufbauen'} …`);
+  const res = await shAsync(py, ['-m', 'code_review_graph', hasGraph ? 'update' : 'build', '--repo', wt], { check: false, timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 });
+  if (res.code !== 0) log(`code-review-graph ${hasGraph ? 'update' : 'build'} in ${wt} fehlgeschlagen:`, (res.stderr || res.stdout).split('\n').slice(-2).join(' '));
+  else log(`${name}: Code Review Graph nach ${((performance.now() - started) / 1000).toFixed(1)} s bereit.`);
+  if (res.code === 0) await refreshEmbeddings(py, wt, { wait: !background });
+}
+
+// Embeddings auffrischen (nur geänderte Knoten). Der Job läuft bis zum Ende (auch über das Agentenende hinaus) und
+// protokolliert das Ergebnis mit Abdeckung und Dauer. wait: der Agentenstart wartet höchstens embedWaitSeconds; dauert es
+// länger (z. B. der erste Lauf eines Worktrees ohne Vektoren, ca. 1½–2 h), läuft der Job im Hintergrund weiter.
+// Ein abgebrochener oder unvollständiger Job wird von resumeEmbeddings() im Takt fortgesetzt. Fehler sind nicht fatal.
 const embedJobs = new Map(); // Worktree -> laufender Job
-async function refreshEmbeddings(py, wt) {
+const embedTried = new Map(); // Worktree -> Zeitpunkt des letzten Versuchs (Pause zwischen Wiederaufnahmen)
+async function refreshEmbeddings(py, wt, { wait = false } = {}) {
   const opts = embedOptions(config.codeGraph);
   if (!opts.enabled) return;
   const name = path.basename(wt);
   if (embedJobs.has(wt)) { log(`${name}: Embeddings werden bereits aufgefrischt.`); return; }
+  const external = externalRefreshRunning(wt);
+  if (external) { log(`${name}: externer Graph-Refresh läuft (PID ${external}), Embeddings entfallen hier.`); return; }
   const started = performance.now();
+  embedTried.set(wt, Date.now());
   const job = shAsync(py, ['-c', EMBED_SCRIPT, wt], { check: false, timeout: opts.timeoutMinutes * 60_000, maxBuffer: 16 * 1024 * 1024 })
     .then((r) => {
       const secs = ((performance.now() - started) / 1000).toFixed(0);
-      const lastLine = (text) => String(text || '').trim().split(/\r?\n/).pop();
-      if (r.code === 0) log(`${name}: Embeddings aufgefrischt (${lastLine(r.stdout)}, ${secs} s).`);
-      else log(`${name}: Embeddings fehlgeschlagen:`, String(r.stderr || r.stdout || `Exit ${r.code}`).trim().split(/\r?\n/).slice(-2).join(' '));
+      if (r.code === 0) {
+        const summary = parseEmbedSummary(r.stdout);
+        log(`${name}: Embeddings aufgefrischt: ${describeEmbedSummary(summary, secs)}.`);
+        // Nichts Neues eingebettet, aber noch Lücken (z. B. Knoten ohne Text): die Wiederaufnahme pausiert deutlich länger.
+        if (summary && summary.embedded === 0 && summary.coverage !== null && summary.coverage < 1) embedTried.set(wt, Date.now() + 5 * opts.resumeMinutes * 60_000);
+      }
+      else log(`${name}: Embeddings fehlgeschlagen nach ${secs} s (wird im Takt fortgesetzt):`, String(r.stderr || r.stdout || `Exit ${r.code}`).trim().split(/\r?\n/).slice(-2).join(' '));
     })
-    .catch((err) => log(`${name}: Embeddings fehlgeschlagen:`, err.message))
-    .finally(() => embedJobs.delete(wt));
+    .catch((err) => log(`${name}: Embeddings fehlgeschlagen (wird im Takt fortgesetzt):`, err.message))
+    .finally(() => { embedJobs.delete(wt); graphStatistics.invalidate(); });
   embedJobs.set(wt, job);
   log(`${name}: Embeddings auffrischen …`);
+  if (!wait) return;
   const finished = await Promise.race([job.then(() => true), new Promise((r) => setTimeout(() => r(false), opts.waitSeconds * 1000).unref())]);
   if (!finished) log(`${name}: Embeddings laufen im Hintergrund weiter, der Agent startet jetzt.`);
+}
+
+// Im Takt: Graphen mit Knoten ohne Vektor (laut Statistikabfrage) im Hintergrund vervollständigen, höchstens alle
+// embedResumeMinutes je Worktree und nie, solange dort ein Job oder ein externer Refresh läuft.
+function resumeEmbeddings() {
+  const py = config.codeGraph?.python && expandEnv(config.codeGraph.python);
+  const opts = embedOptions(config.codeGraph);
+  if (!py || !opts.enabled || !isRunner) return;
+  graphStatistics.snapshot(); // liest die Zahlen neu, wenn sich etwas geändert hat
+  for (const graph of graphStatistics.data.graphs || []) {
+    if (!graph.dir || !needsEmbedding(graph) || embedJobs.has(graph.dir) || graphJobs.has(graph.dir)) continue;
+    if (Date.now() - (embedTried.get(graph.dir) || 0) < opts.resumeMinutes * 60_000) continue;
+    log(`${path.basename(graph.dir)}: ${graph.embeddable - graph.vectors} Knoten ohne Vektor, Embeddings werden fortgesetzt.`);
+    void refreshEmbeddings(py, graph.dir);
+  }
 }
 
 // Copy only the configured, git-ignored local test secrets for phase tests.
@@ -557,6 +601,7 @@ async function finishTask(agent, task, wt, outcome) {
       if (merge.ok) {
         task.status = DONE;
         graphStatistics.invalidate();
+        void refreshCodeGraph(wt, { background: true }); // gemergter Stand: Graph und Embeddings im Hintergrund auffrischen, damit der nächste Start nicht wartet
         task.doneAt = nowIso();
         task.tokensUsed = usedTokens(task) || undefined;
         addNote(task, `Fertig, in ${config.integrationBranch} gemergt. ${result.summary || ''}`.trim());
@@ -1733,6 +1778,7 @@ async function cmdRun(args, { source = null } = {}) {
       enforceBudgets();
       enforceFreshSessions();
       enforceQuota();
+      resumeEmbeddings();
       // Geplante Übergabe: nichts Neues mehr starten, übertragen sobald kein Agent mehr läuft.
       if (state.transfer) {
         if (transferDue(state, { running: activeRuns.size })) await performTransfer();

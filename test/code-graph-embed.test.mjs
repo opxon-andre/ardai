@@ -11,8 +11,8 @@ test('embeddings only run with CRG_OPENAI_BASE_URL and unless switched off', () 
 
 test('embedding defaults: short wait, long job limit; overrides apply', () => {
   const env = { CRG_OPENAI_BASE_URL: 'http://x/v1' };
-  assert.deepEqual(embedOptions({}, env), { enabled: true, waitSeconds: 120, timeoutMinutes: 240 });
-  assert.deepEqual(embedOptions({ embedWaitSeconds: 5, embedTimeoutMinutes: 10 }, env), { enabled: true, waitSeconds: 5, timeoutMinutes: 10 });
+  assert.deepEqual(embedOptions({}, env), { enabled: true, waitSeconds: 120, timeoutMinutes: 240, resumeMinutes: 10 });
+  assert.deepEqual(embedOptions({ embedWaitSeconds: 5, embedTimeoutMinutes: 10 }, env), { enabled: true, waitSeconds: 5, timeoutMinutes: 10, resumeMinutes: 10 });
 });
 
 test('embed script uses the code_review_graph stores on the worktree graph', () => {
@@ -20,4 +20,35 @@ test('embed script uses the code_review_graph stores on the worktree graph', () 
   assert.match(EMBED_SCRIPT, /EmbeddingStore/);
   assert.match(EMBED_SCRIPT, /embed_all_nodes/);
   assert.match(EMBED_SCRIPT, /\.code-review-graph/);
+});
+
+test('Embedding-Ergebnis: Abdeckung aus der JSON-Zusammenfassung, Protokolltext mit Anzahl, Abdeckung und Dauer', async () => {
+  const { parseEmbedSummary, describeEmbedSummary } = await import('../lib/code-graph-embed.mjs');
+  const s = parseEmbedSummary('Warnung\n{"embedded": 2059, "vectors": 21188, "nodes": 21188}\n');
+  assert.deepEqual(s, { embedded: 2059, vectors: 21188, nodes: 21188, coverage: 1 });
+  assert.match(describeEmbedSummary(s, 42), /2\.059 Knoten eingebettet, Abdeckung 100\.0 % \(21\.188 von 21\.188\), 42 s/);
+  const partial = parseEmbedSummary('{"embedded":0,"vectors":19129,"nodes":21188}');
+  assert.ok(partial.coverage < 0.91 && partial.coverage > 0.9);
+  assert.equal(parseEmbedSummary('kein json'), null);
+  assert.equal(parseEmbedSummary('{"embedded":1,"vectors":1,"nodes":0}').coverage, null);
+  assert.match(describeEmbedSummary(null, 5), /abgeschlossen \(5 s\)/);
+});
+
+test('Unvollständige Graphen werden erkannt; ein laufender externer Refresh (Sperrdatei mit lebender PID) wird respektiert', async () => {
+  const { needsEmbedding, externalRefreshRunning } = await import('../lib/code-graph-embed.mjs');
+  assert.equal(needsEmbedding({ status: 'ready', embeddable: 21188, vectors: 19129 }), true);
+  assert.equal(needsEmbedding({ status: 'ready', embeddable: 21188, vectors: 21188 }), false);
+  assert.equal(needsEmbedding({ status: 'ready', embeddable: 0, vectors: 0 }), false);
+  assert.equal(needsEmbedding({ status: 'unavailable', embeddable: 5, vectors: 0 }), false);
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crg-lock-'));
+  try {
+    assert.equal(externalRefreshRunning(dir), null, 'ohne Sperre');
+    fs.mkdirSync(path.join(dir, '.code-review-graph'));
+    fs.writeFileSync(path.join(dir, '.code-review-graph', 'refresh.lock'), '4242');
+    assert.equal(externalRefreshRunning(dir, (pid) => pid === 4242), 4242);
+    assert.equal(externalRefreshRunning(dir, () => false), null, 'verwaiste Sperre');
+    fs.writeFileSync(path.join(dir, '.code-review-graph', 'refresh.lock'), 'abc');
+    assert.equal(externalRefreshRunning(dir, () => true), null, 'ungültige PID');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -26,8 +26,8 @@ function fixture(t, dir = '') {
 test('graph statistics read existing indexes without migrations or duplicate counting', async (t) => {
   const { file } = fixture(t);
   const before = fs.readFileSync(file);
-  const [graph] = await readGraphs([{ name: 'codex', file }]);
-  assert.deepEqual(graph, { name: 'codex', status: 'ready', files: 1, nodes: 3, edges: 2,
+  const [graph] = await readGraphs([{ name: 'codex', dir: 'wt/codex', file }]);
+  assert.deepEqual(graph, { name: 'codex', dir: 'wt/codex', status: 'ready', vectors: 0, embeddable: 2, files: 1, nodes: 3, edges: 2,
     functions: 1, classes: 1, languages: ['javascript'], updatedAt: '2026-10-24T10:00:00', branch: 'task/DEV-1', incomplete: true });
   assert.deepEqual(fs.readFileSync(file), before);
 });

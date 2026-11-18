@@ -404,6 +404,7 @@ These are optional runtime/loader settings not present in the raw default config
 | `codeGraph.embed` | `true` | After a successful graph update/build, refresh the embeddings (only changed nodes) when `CRG_OPENAI_BASE_URL` is set in the environment. Failures are logged and never block an agent start. |
 | `codeGraph.embedWaitSeconds` | `120` | How long an agent start waits for the refresh; a longer run (e.g. the first one of a worktree, 1½–2 h) continues in the background. |
 | `codeGraph.embedTimeoutMinutes` | `240` | Hard time limit of one embedding job. |
+| `codeGraph.embedResumeMinutes` | `10` | Pause between attempts to complete a graph that still has nodes without vector (checked every tick from the graph statistics, also after a restart or an aborted job). Also after every merged task the worktree is refreshed in the background. If another refresh runs for that worktree (`.code-review-graph/refresh.lock` with a live PID, e.g. from the Git hooks), ardai skips its own. |
 | `codeGraph.python` | `unset` | Python executable with code_review_graph installed; %VARIABLE% supported. Builds/updates per worktree, adds MCP with auto-watch. |
 | `contextDocs[].path` | `unset` | Project-relative document reference; agent is instructed to read it. |
 | `contextDocs[].note` | `unset` | Optional context note, e.g. obsolete sections to ignore. |
