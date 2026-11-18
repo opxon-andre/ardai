@@ -624,7 +624,7 @@ const usedTokens = (task) => taskUsage(logDir, task.id, config.agents)?.total ||
 // Vor dem ersten Start einmal festlegen: Schätzung aus dem gleitenden Durchschnitt der letzten fertigen Aufgaben gleicher Größe.
 function ensureBudget(task) {
   const opts = budgetOptions();
-  if (!opts.enabled || task.budget) return;
+  if (!opts.enabled || task.budget?.estimate) return; // ein früheres "keine Grenze" wird beim nächsten Start neu bewertet
   const { estimate, samples, source } = estimateTokens(state.tasks, (x) => x.tokensUsed ?? usedTokens(x), task.size, opts);
   task.budget = budgetFor(estimate, samples, opts);
   addNote(task, estimate && source === 'default'
