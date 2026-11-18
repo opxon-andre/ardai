@@ -19,6 +19,7 @@ import { buildHelpHtml } from './lib/help.mjs';
 import { runSourceAction, killTree, isAlive } from './lib/sources.mjs';
 import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
+import { importViaRest } from './lib/jira-import.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
@@ -301,8 +302,12 @@ async function startTask(agent, task) {
   fs.rmSync(path.join(wt, '.orchestrator-run'), { recursive: true, force: true });
   fs.mkdirSync(path.join(wt, '.orchestrator-run'), { recursive: true });
 
-  const resume = task.status === 'interrupted' && task.lastAgent === agent && task.sessions?.[agent];
-  const takeover = task.lastAgent && task.lastAgent !== agent
+  const fresh = task.status === 'interrupted' && task.freshSession;
+  delete task.freshSession;
+  const resume = !fresh && task.status === 'interrupted' && task.lastAgent === agent && task.sessions?.[agent];
+  const takeover = fresh
+    ? 'Die vorherige Sitzung wurde nach einem gesicherten Teilziel bewusst beendet, damit der Kontext klein bleibt. Der Stand ist gepusht.'
+    : task.lastAgent && task.lastAgent !== agent
     ? `Der Agent "${task.lastAgent}" hat diese Aufgabe begonnen und wurde unterbrochen (${task.lastNote || 'Outage'}). Sein letzter Stand ist gepusht.`
     : null;
   const answers = state.questions.filter((q) => q.taskId === task.id && q.answer);
@@ -321,6 +326,8 @@ async function startTask(agent, task) {
   const sizeLabel = config.agents[agent].bySize?.[task.size]?.label;
 
   ensureBudget(task);
+  task.sessionStartedAt = Date.now();
+  task.sessionStartTokens = usedTokens(task);
   task.status = 'running';
   if (!task.jiraStarted) { task.jiraStarted = true; queueSourceAction(task, 'started'); }
   task.assignedAgent = agent;
@@ -414,6 +421,19 @@ function readResult(wt) {
 
 async function finishTask(agent, task, wt, outcome) {
   (task.sessions ||= {})[agent] = outcome.sessionId;
+  if (freshStops.delete(task.id) && !stopRequested.has(task.id)) {
+    // Geplanter Sitzungswechsel: Stand sichern, nicht als Fehlschlag/Outage werten, gleich neu starten.
+    try { git.autosaveAndRelease(wt, task.branch, 'Sitzungswechsel'); } catch (err) { log('Autosave fehlgeschlagen', err.message); }
+    const a = state.agents[agent];
+    a.runningTask = null; a.pid = null;
+    task.pid = null; task.assignedAgent = null; task.lastAgent = agent;
+    task.status = 'interrupted';
+    task.freshSession = true;
+    task.attempts = Math.max(0, (task.attempts || 1) - 1);
+    addNote(task, `Sitzungswechsel nach gesichertem Teilziel (${agent}), Fortsetzung mit frischem Kontext.`);
+    save();
+    return;
+  }
   if (stopRequested.delete(task.id)) {
     const budgetKind = budgetStops.get(task.id);
     budgetStops.delete(task.id);
@@ -559,6 +579,7 @@ function retryOrFail(task, reason) {
 // ---------------------------------------------------------------- Token-Budget je Aufgabe
 
 const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
+const freshStops = new Set(); // Aufgaben-IDs: Agent wird nach gesichertem Teilziel beendet, die Aufgabe startet in neuer Sitzung
 const budgetStops = new Map(); // Aufgaben-ID -> 'review' | 'exceeded': Agent wird wegen des Budgets beendet
 // Tickets, die (auch indirekt) von dieser Aufgabe abhängen: wichtig für die Entscheidung über Zusatzbudget.
 function dependentsOf(task) {
@@ -597,6 +618,30 @@ function enforceBudgets() {
     log(`${task.id}: Token-Budget ${verdict === 'review' ? 'erreicht (harte Grenze)' : 'äußerste Grenze erreicht'}, Agent wird beendet.`);
     budgetStops.set(task.id, verdict);
     stopRequested.add(task.id);
+    killTree(task.pid);
+  }
+}
+
+// Nach einem gesicherten Teilziel (`step DONE`) in eine frische Sitzung wechseln: der Verlauf wächst sonst über alle Schritte
+// und wird bei jedem Schritt erneut verarbeitet. Der Stand liegt gepusht auf dem Branch, das Handoff trägt die Zusammenfassung.
+function freshSessionOptions() {
+  const o = config.freshSession || {};
+  return { enabled: o.enabled !== false, minTokens: Number(o.minTokens ?? 400_000), settleSeconds: Number(o.settleSeconds ?? 20) };
+}
+function enforceFreshSessions() {
+  const opts = freshSessionOptions();
+  if (!opts.enabled || !isRunner) return;
+  for (const task of running()) {
+    if (task.type === 'phase-test' || stopRequested.has(task.id) || freshStops.has(task.id) || !activeRuns.has(task.assignedAgent)) continue;
+    const wt = git.worktreePath(task.assignedAgent);
+    let marker;
+    try { marker = JSON.parse(fs.readFileSync(path.join(wt, '.orchestrator-run', 'step-done.json'), 'utf8')); } catch { continue; }
+    if (!(marker.at > (task.sessionStartedAt || 0)) || Date.now() - marker.at < opts.settleSeconds * 1000) continue;
+    if (fs.existsSync(path.join(wt, '.orchestrator-run', 'result.json'))) continue; // Aufgabe schließt gerade ab
+    const used = usedTokens(task) - (task.sessionStartTokens || 0);
+    if (used < opts.minTokens) continue;
+    log(`${task.id}: Teilziel gesichert (${fmtTokens(used)} in dieser Sitzung), Wechsel in frische Sitzung.`);
+    freshStops.add(task.id);
     killTree(task.pid);
   }
 }
@@ -1250,6 +1295,25 @@ async function flushSourceActions() {
   }
 }
 
+// source.importVia: "auto" (REST, wenn Zugang vorhanden; sonst/bei Fehler Agent), "rest" (nur REST) oder "agent".
+const importMode = () => ['rest', 'agent'].includes(config.source?.importVia) ? config.source.importVia : 'auto';
+async function tryRestImport({ keys, jql }) {
+  const auth = config.source ? loadJiraAuth({ config, repoRoot }) : null;
+  if (!auth) {
+    if (importMode() === 'rest') throw new Error('Import per REST nicht möglich: Jira-Zugang (jiraBaseUrl, source.jiraEmail, Token) fehlt.');
+    return null;
+  }
+  try {
+    log(`Import per REST: ${jql ? `JQL "${jql}"` : keys.join(', ')}`);
+    const items = await importViaRest(new JiraClient({ ...auth, timeoutMs: (config.source.requestTimeoutSeconds || 45) * 1000 }), { keys, jql, repoRoot, config });
+    return items;
+  } catch (err) {
+    if (importMode() === 'rest') throw err;
+    log(`Import per REST fehlgeschlagen (${err.message}); Rückfall auf Agent-Import.`);
+    return null;
+  }
+}
+
 async function importTasks({ keys = [], jql = null, file = null, force = false }) {
   if (!file) ({ keys, jql } = normalizeSource({ keys, jql }));
   // Local IDs never go through the external ticket source, including mixed work orders.
@@ -1270,6 +1334,8 @@ async function importTasks({ keys = [], jql = null, file = null, force = false }
   let items;
   if (file) {
     items = readJson(path.resolve(file));
+  } else if (importMode() !== 'agent' && (items = await tryRestImport({ keys, jql })) ) {
+    // Import per REST: ohne Agent und ohne Tokens.
   } else {
     const agent = Object.keys(config.agents).find((n) => isAvailable(n));
     if (!agent) throw new Error('Kein Agent verfügbar.');
@@ -1391,7 +1457,12 @@ async function cmdRun(args, { source = null } = {}) {
   save();
   log(`Start: Statusdaten in ${((performance.now() - reportStarted) / 1000).toFixed(1)} s ausgewertet.`);
 
-  if (!args.includes('--no-ui') && config.ui?.enabled !== false) uiHandle = await startUi({ open: args.includes('--open') });
+  if (!args.includes('--no-ui') && config.ui?.enabled !== false) {
+    // Läuft für dieses Projekt schon eine Oberfläche (serve), keine zweite auf einem anderen Port starten.
+    const existing = config.ui?.reuseExisting ? runningUiEndpoint() : null;
+    if (existing) log(`Oberfläche läuft bereits (PID ${existing.pid}): ${existing.url}`);
+    else uiHandle = await startUi({ open: args.includes('--open') });
+  }
 
   // Import für work: bei Outage aller Agenten warten statt abbrechen.
   let lastImport = 0;
@@ -1470,6 +1541,7 @@ async function cmdRun(args, { source = null } = {}) {
       refreshArchive();
       checkpointRunning();
       enforceBudgets();
+      enforceFreshSessions();
       // Geplante Übergabe: nichts Neues mehr starten, übertragen sobald kein Agent mehr läuft.
       if (state.transfer) {
         if (transferDue(state, { running: activeRuns.size })) await performTransfer();
@@ -1576,6 +1648,15 @@ function uiToken() {
   try { fs.mkdirSync(runtimeDir, { recursive: true }); fs.writeFileSync(file, `${fresh}
 `, { mode: 0o600 }); } catch { /* per-start token */ }
   return fresh;
+}
+
+// Endpunkt einer bereits laufenden Oberfläche dieses Projekts (anderer lebender Prozess), sonst null.
+function runningUiEndpoint() {
+  try {
+    const endpoint = JSON.parse(fs.readFileSync(path.join(runtimeDir, 'ui-endpoint.json'), 'utf8'));
+    if (endpoint?.projectId === project.projectId && Number.isSafeInteger(endpoint.pid) && endpoint.pid !== process.pid && isAlive(endpoint.pid)) return endpoint;
+  } catch { /* keine Oberfläche */ }
+  return null;
 }
 
 async function startUi({ open = false } = {}) {
@@ -1914,7 +1995,8 @@ async function releaseState(ids, to) {
 function statusSummary() {
   const fresh = isRunner ? state : loadState(stateFile);
   const now = Date.now();
-  const ahead = mainAheadCache?.info;
+  // Frischer Cache gilt, sonst wie das CLI direkt aus den lokalen Refs (ein nicht gefüllter oder veralteter Cache zeigte sonst 0/null).
+  const ahead = mainAheadCache && Date.now() - mainAheadCache.at <= MAIN_AHEAD_TTL_MS ? mainAheadCache.info : git.mainAhead();
   return {
     runner: isRunner || Boolean(runnerAlive()),
     agents: Object.entries(fresh.agents || {}).map(([name, a]) => ({ name, runningTask: a.runningTask || null, blockedUntil: a.blockedUntil && new Date(a.blockedUntil).getTime() > now ? a.blockedUntil : null })),
@@ -1955,7 +2037,7 @@ function createMcpServer() {
   let origin = null;
   try { origin = process.env.ARDAI_PUBLIC_URL ? new URL(process.env.ARDAI_PUBLIC_URL).origin : null; } catch { /* durch createAuth gemeldet */ }
   const api = { runDraft, overview: draftOverview, getDraft: (id) => loadDraft(draftsPath(), id), status: statusSummary, mainAhead: mcpMainAhead, exportState, importState, releaseState, pullBegin, pullEnd, stopRunning,
-    mergeMain: () => sendOrApply('merge-main', []), task: (cmd, a) => sendOrApply(cmd, a) };
+    mergeMain: () => sendOrApply('merge-main', []), work: (src) => workCommand({ keys: src.keys, jql: src.jql, force: src.reimport }), task: (cmd, a) => sendOrApply(cmd, a) };
   return createMcp({ token, tools: buildTools(api), allowedOrigins: origin ? [origin] : [], log, audit: mcpAudit, serverInfo: { name: 'ardai', version: '1.0.0' },
     instructions: 'ardai orchestriert Coding-Agenten (Claude, Codex) in eigenen Git-Branches und erfasst Anforderungen als Ticket-Entwürfe (Chat, Verfeinerung, Codex-Review, Freigabe, Übergabe an Jira). Werkzeuge mit Wirkung nach außen verlangen confirm=true erst nach ausdrücklicher Bestätigung des Menschen.' });
 }

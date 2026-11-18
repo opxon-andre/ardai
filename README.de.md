@@ -291,8 +291,10 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `language` | `"de"` | Sprache für Konsole, Berichte und UI: de oder en. |
 | `ui` | Objekt (siehe Unterfelder) | Einstellungen der lokalen Weboberfläche. |
 | `ui.enabled` | `true` | UI automatisch mit run/work starten. |
+| `ui.reuseExisting` | `false` | `true`: run/work öffnet keine zweite Oberfläche, wenn für dieses Projekt schon `serve` läuft. Änderungen in der `serve`-Oberfläche erreichen den Runner dann mit dem nächsten Takt statt sofort. |
 | `ui.port` | `4711` | Lokaler HTTP-Port. |
 | `source` | Objekt (siehe Unterfelder) | Ticketquelle; Jira ist die unterstützte externe Quelle. |
+| `source.importVia` | `"auto"` | Importweg für Tickets: `"auto"` liest Tickets per REST ohne Agent, wenn Jira-Zugangsdaten vorhanden sind, und fällt bei Fehlern auf den Agenten-Import zurück; `"rest"` nur REST; `"agent"` immer Agent. Der REST-Import übernimmt Titel, Beschreibung, Akzeptanzkriterien (Überschrift „Acceptance Criteria“/„Akzeptanzkriterien“), Labels, Epic, „is blocked by“-Verknüpfungen und das Size-Feld direkt; Domänen sind die in der Beschreibung genannten Repo-Pfade (sonst leer). Optionale Schlüssel: `source.sizeFieldName` (Standard `"Size"`), `source.importSkipStatuses` (Standard `["In Review"]`). |
 | `source.type` | `"jira"` | Externer Quelladapter: jira. |
 | `source.cloudId` | `""` | Atlassian-Cloud-ID für Agenten-MCP-Prompts; pro Projekt setzen. |
 | `source.maxConcurrency` | `4` | Gleichzeitige REST-Ticketaktionen (1–32); Aktionen desselben Tickets bleiben geordnet. MCP-Fallback bleibt sequenziell. |
@@ -312,6 +314,11 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `ollama.model` | `"qwen2.5:1.5b"` | Modellname; kleine Modelle passen zu reinen CPU-Rechnern. |
 | `ollama.timeoutSeconds` | `60` | Timeout je Anfrage; danach gilt der Vorlagentext. |
 | `autoStartRunner` | `false` | retry/answer dürfen einen Hintergrundlauf für den gesamten State starten; --start erlaubt es pro Aufruf. |
+| `freshSession` | Objekt (siehe Unterfelder) | Sitzungswechsel: Nach einem gesicherten Teilziel (`step DONE`) wird der Agent beendet und die Aufgabe in einer frischen Sitzung mit der Handoff-Zusammenfassung fortgesetzt, damit der Verlauf nicht über alle Schritte wächst. |
+| `freshSession.enabled` | `true` | Schaltet den Sitzungswechsel ein. |
+| `freshSession.minTokens` | `400000` | Wechsel erst, wenn die aktuelle Sitzung mindestens so viele Tokens (inkl. Cache) verbraucht hat. |
+| `freshSession.settleSeconds` | `20` | Wartezeit nach `step DONE`, damit ein abschließender Agent noch `result.json` schreiben kann. |
+| `removeHandoffAfterMerge` | `true` | Nach dem Merge einer Aufgabe in den Integrationsbranch wird ihre `.handoff/<ID>.md` dort entfernt (ein zusätzlicher Commit, der Task-Branch behält die Datei). |
 | `maxRunMinutes` | `120` | Agenten-Laufzeitlimit in Minuten; Timeout unterbricht die Aufgabe. |
 | `maxAttempts` | `2` | Harte Fehlschlaggrenze je Aufgabe vor failed und blockierender Frage; Kontingent-Outages zählen nicht. Sind alle blockierenden Fragen beantwortet, setzt eine Antwort die Aufgabe mit zurückgesetztem Fehlschlagzähler und erneuertem Budget fort. Alternativ: `retry --force`. Derselbe Fehler auf unverändertem Branch-Inhalt führt sofort zu failed. |
 | `quality` | Objekt (siehe Kindfelder) | Optionale Qualitätskachel auf der Statusseite, gelesen aus einer Zusammenfassungsdatei, die das Projekt schreibt (Schema 1: Coverage, Befunde, Gate, Links). |
@@ -668,7 +675,7 @@ verschiedenem Status bleibt der lokale Stand und der Konflikt wird gemeldet. Feh
 Aufgabe hier, bricht die Übernahme ab (die Quelle muss ihn zuerst pushen). Übertragene offene Aufgaben stehen an der
 Quelle danach als „übergeben“ (`handed-over`) und werden dort nicht mehr gestartet; `--keep` macht eine reine Kopie.
 Adressen der Gegenstellen dürfen `http://` sein (lokales Netz); das Token geht dann im Klartext über die Leitung, über öffentliche Verbindungen sorgst du selbst für https. Entwürfe werden nur kopiert, nicht gesperrt. Zurückschieben funktioniert in die Gegenrichtung genauso. Dafür bietet der
-MCP-Server auch `ardai_state_export`, `ardai_state_import` und `ardai_state_release`.
+MCP-Server auch `ardai_state_export`, `ardai_state_import` und `ardai_state_release`. `ardai_work` übergibt bestehende Jira-Tickets (Keys oder JQL) wie `ardai work` an die Agenten (mit `confirm=true`).
 
 **Oberfläche und Instanzliste.** Auf der Seite „Instanzen“ (`/instances`) stehen alle bekannten ardai-Instanzen. Die Liste
 liegt als `ardai.instances.json` (ID, Name, Adresse) im Git-Remote und ist damit auf allen Geräten dieselbe. „Eintragen“ und

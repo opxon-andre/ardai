@@ -161,3 +161,22 @@ test('repositories without a remote still merge locally', () => {
     assert.equal(e.git.mainAhead().count, 0);
   } finally { e.cleanup(); }
 });
+
+test('a merged task leaves no .handoff file in integration, the task branch keeps it', () => {
+  const e = setup();
+  try {
+    g(e.ardai, 'branch', 'task/T-9', 'integration');
+    const wt = path.join(e.root, 'wt-handoff');
+    g(e.ardai, 'worktree', 'add', '-q', wt, 'task/T-9');
+    fs.mkdirSync(path.join(wt, '.handoff'));
+    commit(wt, '.handoff/T-9.md', '# T-9 Handoff\n', 'handoff');
+    commit(wt, 'code.txt', 'x\n', 'code');
+    g(e.ardai, 'worktree', 'remove', '--force', wt);
+    assert.deepEqual(e.git.mergeIntoIntegration('task/T-9', 'Merge task/T-9'), { ok: true });
+    const files = g(e.ardai, 'ls-tree', '-r', '--name-only', 'integration');
+    assert.match(files, /code\.txt/);
+    assert.doesNotMatch(files, /\.handoff/);
+    assert.match(g(e.ardai, 'ls-tree', '-r', '--name-only', 'task/T-9'), /\.handoff\/T-9\.md/);
+    assert.equal(g(e.ardai, 'rev-parse', 'integration'), g(e.ardai, 'rev-parse', 'origin/integration'));
+  } finally { e.cleanup(); }
+});

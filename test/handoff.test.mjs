@@ -138,3 +138,16 @@ test('checkpoint stores the working state under refs/ardai/wip without touching 
   fs.writeFileSync(path.join(work, 'new.txt'), 'neuer');
   assert.notEqual(g.checkpoint(work, 'T-1'), commit);
 });
+
+test('step DONE leaves a marker for the orchestrator; NOTE does not', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const marker = path.join(f.work, '.orchestrator-run', 'step-done.json');
+  step('NOTE', 'nur Notiz', { cwd: f.work });
+  assert.equal(fs.existsSync(marker), false);
+  fs.writeFileSync(path.join(f.work, 'a.txt'), 'x');
+  step('DONE', 'Teilziel A', { cwd: f.work, agent: 'codex' });
+  const data = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  assert.equal(data.message, 'Teilziel A');
+  assert.ok(Date.now() - data.at < 60_000);
+});

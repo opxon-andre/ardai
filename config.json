@@ -12,12 +12,14 @@
   "language": "de",
   "ui": {
     "enabled": true,
+    "reuseExisting": false,
     "port": 4711
   },
   "source": {
     "type": "jira",
     "cloudId": "",
     "todoStatus": "To Do",
+    "importVia": "auto",
     "maxConcurrency": 4,
     "requestTimeoutSeconds": 45
   },
@@ -37,6 +39,12 @@
   },
   "autoStartRunner": false,
   "maxRunMinutes": 120,
+  "removeHandoffAfterMerge": true,
+  "freshSession": {
+    "enabled": true,
+    "minTokens": 400000,
+    "settleSeconds": 20
+  },
   "maxAttempts": 2,
   "quality": {
     "summaryFile": null

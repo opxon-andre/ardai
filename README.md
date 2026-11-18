@@ -289,9 +289,11 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `language` | `"de"` | Console/report/UI language: de or en. |
 | `ui` | object (see child fields) | Local web UI settings. |
 | `ui.enabled` | `true` | Automatically start UI with run/work. |
+| `ui.reuseExisting` | `false` | `true`: run/work does not open a second UI when `serve` already runs for this project. Changes made in the `serve` UI then reach the runner with the next tick instead of instantly. |
 | `ui.port` | `4711` | Local HTTP port. |
 | `source` | object (see child fields) | Ticket source settings; Jira is the supported external source. |
 | `source.type` | `"jira"` | External source adapter: jira. |
+| `source.importVia` | `"auto"` | Ticket import path: `"auto"` reads tickets over REST without an agent when Jira credentials exist and falls back to the agent import on errors, `"rest"` is REST only, `"agent"` always uses the agent. REST import maps summary, description, acceptance criteria (heading "Acceptance Criteria"), labels, epic, blocked-by links and the Size field directly; domains are the repository paths named in the description (otherwise empty). Optional keys: `source.sizeFieldName` (default `"Size"`), `source.importSkipStatuses` (default `["In Review"]`). |
 | `source.cloudId` | `""` | Atlassian cloud ID supplied to agent MCP prompts; set per project. |
 | `source.maxConcurrency` | `4` | Simultaneous REST ticket actions (1–32); actions within one ticket remain ordered. MCP fallback remains sequential. |
 | `source.requestTimeoutSeconds` | `45` | Deadline for each HTTP request including its response body (1–300 seconds). |
@@ -310,6 +312,11 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `ollama.model` | `"qwen2.5:1.5b"` | Model name; small models suit CPU-only machines. |
 | `ollama.timeoutSeconds` | `60` | Timeout per request; on expiry the template text is used. |
 | `autoStartRunner` | `false` | Allow retry/answer to start a background run for the entire state; --start overrides per call. |
+| `freshSession` | object (see child fields) | Session split: after a secured sub-goal (`step DONE`) the agent is ended and the task continues in a fresh session with the handoff summary, so the conversation does not grow over all steps. |
+| `freshSession.enabled` | `true` | Enables the session split. |
+| `freshSession.minTokens` | `400000` | Only split once the current session has used at least this many tokens (incl. cache). |
+| `freshSession.settleSeconds` | `20` | Wait after `step DONE` before splitting, so a finishing agent can still write `result.json`. |
+| `removeHandoffAfterMerge` | `true` | After merging a task into the integration branch, its `.handoff/<ID>.md` is removed there (one extra commit, the task branch keeps the file). |
 | `maxRunMinutes` | `120` | Agent run timeout in minutes; timeout interrupts task. |
 | `maxAttempts` | `2` | Hard limit of failures per task before failed and a blocking question; quota outages do not count. Once all blocking questions have answers, answering resumes the task with reset failure counters and a renewed budget. Alternatively, use `retry --force`. The same failure on an unchanged branch content fails at once. |
 | `quality` | object (see child fields) | Optional quality card on the status page, read from a summary file the project writes (schema 1: coverage, findings, gate, links). |
@@ -653,7 +660,7 @@ first). Per task the more advanced side wins; with equal progress but a differen
 conflict is reported. If the branch of an interrupted task is missing here, the import aborts (the source must push
 it first). Transferred open tasks show as `handed-over` at the source and are no longer started there; `--keep` makes
 a plain copy. Addresses of other instances may use `http://` (local network); the token then travels in clear text, so provide https yourself for public connections. Drafts are copied, not locked. Moving back works the same in the opposite direction. The MCP server also
-offers `ardai_state_export`, `ardai_state_import` and `ardai_state_release`.
+offers `ardai_state_export`, `ardai_state_import` and `ardai_state_release`. `ardai_work` hands existing Jira tickets (keys or JQL) to the agents, like `ardai work` (with `confirm=true`).
 
 **UI and instance list.** The "Instances" page (`/instances`) lists all known ardai instances. The list is stored as
 `ardai.instances.json` (ID, name, address) in the Git remote and is therefore the same on every device. "Add" and

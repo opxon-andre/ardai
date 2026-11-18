@@ -27,7 +27,7 @@ function fakeApi() {
   const rec = (name, result = `ok:${name}`) => async (...args) => { calls.push([name, ...args]); return typeof result === 'function' ? result(...args) : result; };
   return { calls, api: {
     runDraft: rec('runDraft'), overview: async () => [{ id: 'DRAFT-1', title: 'T', status: 'reviewed', mode: 'adhoc', epic: null, estimate: { size: 'S' }, domain: ['a/'], gaps: [], fit: { ok: true }, jobActive: false, chat: ['SECRET-CHAT'] }],
-    getDraft: async () => ({ domain: ['old/', 'keep/'] }), status: rec('status', { runner: true }), mainAhead: rec('mainAhead'), mergeMain: rec('mergeMain'), task: rec('task'),
+    getDraft: async () => ({ domain: ['old/', 'keep/'] }), status: rec('status', { runner: true }), mainAhead: rec('mainAhead'), mergeMain: rec('mergeMain'), work: rec('work'), task: rec('task'),
   } };
 }
 
@@ -151,7 +151,7 @@ test('tools: arguments are validated, tool failures are results, outward actions
     assert.doesNotMatch(list, /SECRET-CHAT/, 'the chat transcript is not part of the list');
 
     s.calls.length = 0;
-    for (const [name, args] of [['ardai_merge_main', { confirm: false }], ['ardai_draft_handover', { ids: ['DRAFT-1'], confirm: false }], ['ardai_draft_discard', { id: 'DRAFT-1', confirm: false }], ['ardai_task_stop', { task: 'ABC-1', confirm: false }], ['ardai_draft_release', { id: 'DRAFT-1', confirm: false }]]) {
+    for (const [name, args] of [['ardai_merge_main', { confirm: false }], ['ardai_draft_handover', { ids: ['DRAFT-1'], confirm: false }], ['ardai_draft_discard', { id: 'DRAFT-1', confirm: false }], ['ardai_task_stop', { task: 'ABC-1', confirm: false }], ['ardai_work', { keys: ['ABC-1'], confirm: false }], ['ardai_draft_release', { id: 'DRAFT-1', confirm: false }]]) {
       const out = (await callTool(s, name, args)).json.result;
       assert.equal(out.isError, true, name);
       assert.match(out.content[0].text, /Bestätigung fehlt/);
@@ -185,6 +185,11 @@ test('tools map onto the draft commands with the expected arguments', async () =
     assert.deepEqual(last()[1], ['handover', '--epic', 'EPIC-1', '--local']);
     await callTool(s, 'ardai_merge_main', { confirm: true });
     assert.deepEqual(last(), ['mergeMain']);
+    await callTool(s, 'ardai_work', { keys: ['ABC-1', 'ABC-2'], confirm: true });
+    assert.deepEqual(last(), ['work', { keys: ['ABC-1', 'ABC-2'], jql: null, reimport: false }]);
+    await callTool(s, 'ardai_work', { jql: 'project = ABC', reimport: true, confirm: true });
+    assert.deepEqual(last(), ['work', { keys: [], jql: 'project = ABC', reimport: true }]);
+    assert.match((await callTool(s, 'ardai_work', { confirm: true })).json.result.content[0].text, /Ticket-Keys oder jql/);
     await callTool(s, 'ardai_task_retry', { task: 'ABC-1' });
     assert.deepEqual(last(), ['task', 'retry', ['ABC-1', '--force']]);
     await callTool(s, 'ardai_task_stop', { task: 'ABC-1', confirm: true });
