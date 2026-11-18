@@ -325,7 +325,7 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `budget.enabled` | `true` | Turns the token budget off with false. |
 | `budget.window` | `8` | Number of the most recent finished tasks of the same size used for the average. |
 | `budget.minSamples` | `3` | Minimum finished tasks of that size; below it only the fixed limit from `budget.limits` applies. |
-| `budget.limits` | object (see child fields) | Fixed hard limit per size (tokens incl. cache). It applies while fewer than `minSamples` comparable tasks exist and caps the limit computed from history (the lower one wins). Reaching it triggers the review by the other agent; approved extensions work as before. `0` or `null` for a size = no fixed limit. |
+| `budget.limits` | object (see child fields) | Fixed hard limit per size (tokens incl. cache). It applies while fewer than `minSamples` comparable tasks exist; after that the moving average of finished tasks sets the limit. Reaching it triggers the review by the other agent; approved extensions work as before. `0` or `null` for a size = no fixed limit. |
 | `budget.limits.S` | `1200000` | Hard limit for small tasks. |
 | `budget.limits.M` | `3000000` | Hard limit for medium tasks. |
 | `budget.limits.L` | `5000000` | Hard limit for large tasks. |

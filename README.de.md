@@ -327,7 +327,7 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `budget.enabled` | `true` | Schaltet das Token-Budget mit false ab. |
 | `budget.window` | `8` | Anzahl der zuletzt fertigen Aufgaben gleicher Größe für den Durchschnitt. |
 | `budget.minSamples` | `3` | Mindestanzahl fertiger Aufgaben dieser Größe; darunter gilt nur die feste Grenze aus `budget.limits`. |
-| `budget.limits` | Objekt (siehe Unterfelder) | Feste harte Grenze je Größe (Tokens inkl. Cache). Sie gilt, solange weniger als `minSamples` Vergleichsaufgaben vorliegen, und deckelt die aus der Historie berechnete Grenze (die niedrigere gilt). Beim Erreichen prüft der jeweils andere Agent den Stand; bewilligte Erhöhungen laufen wie bisher. `0` oder `null` für eine Größe = keine feste Grenze. |
+| `budget.limits` | Objekt (siehe Unterfelder) | Feste harte Grenze je Größe (Tokens inkl. Cache). Sie gilt, solange weniger als `minSamples` Vergleichsaufgaben vorliegen; danach bestimmt der gleitende Durchschnitt fertiger Aufgaben die Grenze. Beim Erreichen prüft der jeweils andere Agent den Stand; bewilligte Erhöhungen laufen wie bisher. `0` oder `null` für eine Größe = keine feste Grenze. |
 | `budget.limits.S` | `1200000` | Harte Grenze für kleine Aufgaben. |
 | `budget.limits.M` | `3000000` | Harte Grenze für mittlere Aufgaben. |
 | `budget.limits.L` | `5000000` | Harte Grenze für große Aufgaben. |

@@ -80,7 +80,7 @@ test('review prompt carries the numbers and the remaining allowance', () => {
   assert.match(text, /"finishable"/);
 });
 
-test('feste Grenze je Größe: gilt ohne Historie, deckelt die Historie, 0/null/ungültig = keine Grenze', () => {
+test('feste Grenze je Größe: gilt ohne Historie, danach der gleitende Durchschnitt, 0/null/ungültig = keine Grenze', () => {
   const none = [];
   const usageOf = () => 0;
   const hard = (size, options) => { const r = estimateTokens(none, usageOf, size, options); return { source: r.source, hardLimit: Math.round(budgetFor(r.estimate, r.samples).hardLimit / 100) * 100 }; }; // Rundungsrest von wenigen Tokens ignorieren
@@ -89,15 +89,12 @@ test('feste Grenze je Größe: gilt ohne Historie, deckelt die Historie, 0/null/
   assert.deepEqual(hard('L'), { source: 'limit', hardLimit: 5_000_000 });
   assert.deepEqual(hard('L', { limits: { L: 123456 } }), { source: 'limit', hardLimit: 123500 });
   for (const limits of [{ M: 0 }, { M: null }, { M: 'x' }, {}]) assert.deepEqual(estimateTokens(none, usageOf, 'M', { limits }), { estimate: null, samples: 0 });
-  // Historie über der festen Grenze wird gedeckelt, darunter bleibt die Historie maßgeblich.
+  // Mit genug Vergleichsaufgaben bestimmt allein der gleitende Durchschnitt die Grenze (kein Deckel durch die feste Grenze).
   const done = (tokens) => ({ status: 'done', size: 'L', doneAt: '2026-01-01', tokens });
-  const big = [done(4_000_000), done(4_000_000), done(4_000_000)];
-  const small = [done(300_000), done(300_000), done(300_000)];
   const use = (t) => t.tokens;
-  const capped = estimateTokens(big, use, 'L');
-  assert.equal(capped.source, 'capped');
-  assert.ok(Math.abs(budgetFor(capped.estimate, 3).hardLimit - 5_000_000) < 10);
-  const hist = estimateTokens(small, use, 'L');
-  assert.equal(hist.source, 'samples');
-  assert.equal(budgetFor(hist.estimate, 3).hardLimit, 900_000);
+  const big = estimateTokens([done(4_000_000), done(4_000_000), done(4_000_000)], use, 'L');
+  assert.equal(big.source, 'samples');
+  assert.equal(budgetFor(big.estimate, 3).hardLimit, 12_000_000);
+  const small = estimateTokens([done(300_000), done(300_000), done(300_000)], use, 'L');
+  assert.equal(budgetFor(small.estimate, 3).hardLimit, 900_000);
 });
