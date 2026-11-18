@@ -122,3 +122,19 @@ test('an explicit agent patch reserves interrupted work even when the agent is b
     assert.equal(selectTask('claude', [pinned], agents, options), pinned);
   }
 });
+
+test('stallInfo: Stillstand durch offene Fragen, auch wenn abhängige Aufgaben noch ready sind', async () => {
+  const { stallInfo, describeStall } = await import('../lib/planning.mjs');
+  const tasks = [
+    { id: 'A', status: 'failed' },
+    { id: 'B', status: 'ready', dependsOn: ['A'] },
+    { id: 'C', status: 'ready', dependsOn: ['B'] },
+  ];
+  const questions = [{ taskId: 'A', blocking: true, answer: null }, { taskId: 'A', blocking: true, answer: 'ok' }];
+  const s = stallInfo(tasks, questions);
+  assert.deepEqual(s, { questions: 1, waiting: ['A'], heldByDependencies: ['B', 'C'] });
+  assert.match(describeStall(s), /Stillstand: kein Agent läuft, 1 offene Frage/);
+  assert.equal(stallInfo([...tasks, { id: 'D', status: 'ready' }], questions), null, 'eine startbare Aufgabe: kein Stillstand');
+  assert.equal(stallInfo([...tasks, { id: 'D', status: 'running' }], questions), null);
+  assert.equal(stallInfo([{ id: 'X', status: 'done' }], []), null);
+});

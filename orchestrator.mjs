@@ -19,7 +19,7 @@ import { buildHelpHtml } from './lib/help.mjs';
 import { runSourceAction, killTree, isAlive } from './lib/sources.mjs';
 import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
-import { importViaRest } from './lib/jira-import.mjs';
+import { importViaRest, applyDomainRules } from './lib/jira-import.mjs';
 import { EMBED_SCRIPT, embedOptions } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
@@ -28,7 +28,7 @@ import { openBrowser, cliLaunchers, agentNice } from './lib/platform.mjs';
 import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
 import { makeT } from './lib/i18n.mjs';
 import { planPhaseTests, phaseTestsEnabled } from './lib/phasetests.mjs';
-import { RUNNABLE, depsDone as dependenciesDone, selectTask as selectPlannedTask } from './lib/planning.mjs';
+import { RUNNABLE, depsDone as dependenciesDone, selectTask as selectPlannedTask, stallInfo, describeStall } from './lib/planning.mjs';
 import { hintsMarkdown, collectHints } from './lib/hints.mjs';
 import { formatLine, listLogs, tailActivity, parseLogName, agentKind } from './lib/activity.mjs';
 import { taskUsage, weeklyLimitHit } from './lib/usage.mjs';
@@ -1427,7 +1427,7 @@ async function importTasks({ keys = [], jql = null, file = null, force = false }
     const existing = taskById(it.id);
     const fields = {
       title: it.title, epic: it.epic, description: it.description, acceptanceCriteria: it.acceptanceCriteria || [],
-      domain: it.domain?.length ? it.domain : [''], dependsOn: it.dependsOn || [], preferredAgent: it.preferredAgent || null,
+      domain: it.domain?.length ? applyDomainRules(it.domain, config.importDomainRules, repoRoot) : [''], dependsOn: it.dependsOn || [], preferredAgent: it.preferredAgent || null,
       jiraSize: jiraSizeValue(it.jiraSize),
       resources: it.resources || [], size: ['S', 'M', 'L'].includes(it.size) ? it.size : 'M',
     };
@@ -1638,9 +1638,9 @@ async function cmdRun(args, { source = null } = {}) {
       log('Nichts mehr zu tun.');
       process.exit(0);
     }
-    const waiting = mine.filter((x) => ['needs-human', 'failed'].includes(x.status));
-    if (activeRuns.size === 0 && waiting.length && !mine.some((x) => RUNNABLE.has(x.status)) && Date.now() - lastWaitingLog > 30 * 60_000) {
-      log(`Warte auf deine Antworten (${waiting.map((x) => x.id).join(', ')}). Siehe "${brand.cli} status" bzw. ${link(reportFile)}`);
+    const stall = activeRuns.size === 0 ? stallInfo(state.tasks, state.questions) : null;
+    if (stall && Date.now() - lastWaitingLog > 30 * 60_000) {
+      log(`${describeStall(stall)} Warte auf deine Antworten, siehe "${brand.cli} status" bzw. ${link(reportFile)}`);
       lastWaitingLog = Date.now();
     }
     } catch (err) {
@@ -2077,6 +2077,7 @@ function statusSummary() {
     openQuestions: (fresh.questions || []).filter((q) => q.blocking && !q.answer).map((q) => ({ id: q.id, task: q.taskId, question: q.question })),
     mainAhead: ahead ? { base: ahead.base, count: ahead.count, commits: ahead.commits } : null,
     lastMainMerge: fresh.mainMerge || null,
+    stalled: stallInfo(fresh.tasks, fresh.questions || []),
   };
 }
 
@@ -2337,6 +2338,9 @@ function cmdStatus() {
   const ahead = git.mainAhead(3);
   if (ahead?.count) console.log(`
 Hinweis: ${ahead.base} ist ${ahead.count} Commit(s) voraus, ${config.integrationBranch} enthält sie noch nicht (Stand des letzten Fetch). Merge bewusst auslösen: ${brand.cli} merge-main`);
+  const stall = stallInfo(state.tasks, state.questions);
+  if (stall) console.log(`
+${describeStall(stall)}`);
   const open = state.questions.filter((q) => q.blocking && !q.answer);
   const hintList = state.questions.filter((q) => !q.blocking && !q.answer && !q.acknowledgedAt);
   if (open.length) {

@@ -39,6 +39,7 @@
   },
   "autoStartRunner": false,
   "maxRunMinutes": 120,
+  "importDomainRules": [],
   "removeHandoffAfterMerge": true,
   "freshSession": {
     "enabled": true,

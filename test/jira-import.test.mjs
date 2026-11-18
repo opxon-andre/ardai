@@ -53,3 +53,16 @@ test('REST-Import: unbekannter Key ist ein Fehler', async () => {
   const client = { async request(m, url) { return url === '/rest/api/3/field' ? [] : { issues: [] }; } };
   await assert.rejects(importViaRest(client, { keys: ['X-1'] }), /nicht gefunden: X-1/);
 });
+
+test('applyDomainRules ergänzt vorhandene Testverzeichnisse des Moduls', async () => {
+  const { applyDomainRules } = await import('../lib/jira-import.mjs');
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rules-'));
+  try {
+    fs.mkdirSync(path.join(root, 'testing/Backend/Epg'), { recursive: true });
+    const rules = [{ match: '^src/Backend/([^/]+)/', add: ['testing/Backend/$1/', 'testing/Backend/$1/'] }];
+    assert.deepEqual(applyDomainRules(['src/Backend/Epg/Api/', 'docs/'], rules, root), ['src/Backend/Epg/Api/', 'docs/', 'testing/Backend/Epg/']);
+    assert.deepEqual(applyDomainRules(['src/Backend/Zzz/'], rules, root), ['src/Backend/Zzz/'], 'fehlende Pfade werden nicht ergänzt');
+    assert.deepEqual(applyDomainRules(['a/'], [{ match: '(' }, null].filter(Boolean), root), ['a/'], 'ungültige Regel wird ignoriert');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

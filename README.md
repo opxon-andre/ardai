@@ -317,6 +317,7 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `freshSession.minTokens` | `400000` | Only split once the current session has used at least this many tokens (incl. cache). |
 | `freshSession.settleSeconds` | `20` | Wait after `step DONE` before splitting, so a finishing agent can still write `result.json`. |
 | `removeHandoffAfterMerge` | `true` | After merging a task into the integration branch, its `.handoff/<ID>.md` is removed there (one extra commit, the task branch keeps the file). |
+| `importDomainRules` | `[]` | Rules that widen the work area of imported tickets, e.g. `[{"match":"^src/Backend/([^/]+)/","add":["testing/Backend/$1/"]}]`: for every domain entry matching `match`, the `add` paths (with `$1`… from the match) are added if they exist. Keeps a module's existing tests in scope so agents do not need to ask. |
 | `maxRunMinutes` | `120` | Agent run timeout in minutes; timeout interrupts task. |
 | `maxAttempts` | `2` | Hard limit of failures per task before failed and a blocking question; quota outages do not count. Once all blocking questions have answers, answering resumes the task with reset failure counters and a renewed budget. Alternatively, use `retry --force`. The same failure on an unchanged branch content fails at once. |
 | `quality` | object (see child fields) | Optional quality card on the status page, read from a summary file the project writes (schema 1: coverage, findings, gate, links). |
