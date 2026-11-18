@@ -337,7 +337,7 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `budget.graceFactor` | `2.5` | Äußerste Grenze als Vielfaches der Schätzung, nur nach einer Prüfung mit eindeutigem Abschlusssignal; sonst entscheidet ein Mensch. |
 | `budget.reviewerModel` | `"sonnet"` | Claude-Modell des kurzen Prüflaufs an der harten Grenze. |
 | `fallbackBackoffMinutes` | `30` | Agentensperre in Minuten, wenn der Reset-Zeitpunkt unbekannt ist. |
-| `quotaThresholdPercent` | `97` | Vorab-Sperrgrenze für Kontingentauslastung in Prozent. |
+| `quotaThresholdPercent` | `97` | Sperrgrenze für die Kontingentauslastung in Prozent. Wird vor jedem Start und anhand der laufenden Rate-Limit-Ereignisse auch für laufende Agenten geprüft: bei Erreichen wird der Agent beendet, der Stand gesichert, die Aufgabe unterbrochen und der Agent bis zum Zurücksetzen gesperrt. |
 | `reimportMinutes` | `30` | Jira-Import-Cache und Aktualisierungsintervall für work --jql in Minuten; --reimport erzwingt Import. |
 | `phaseTests` | Objekt (siehe Unterfelder) | Gebündelte Epic-Testplanung. |
 | `phaseTests.enabled` | `true` | Phasentests automatisch einplanen. Sie brauchen Docker; der Container setzt `ARDAI_PHASE_TESTS=off`, solange `compose.docker.yaml` nicht aktiviert ist. Die Umgebungsvariable `ARDAI_PHASE_TESTS` (`on`/`off`) überstimmt dieses Feld. |

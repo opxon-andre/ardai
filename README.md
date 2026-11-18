@@ -335,7 +335,7 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `budget.graceFactor` | `2.5` | Outermost limit as a multiple of the estimate, allowed only after a review found a clear completion signal; without one, a human decides. |
 | `budget.reviewerModel` | `"sonnet"` | Claude model of the short review run at the hard limit. |
 | `fallbackBackoffMinutes` | `30` | Minutes to block an exhausted agent when no reset time is known. |
-| `quotaThresholdPercent` | `97` | Preflight quota-utilization threshold in percent. |
+| `quotaThresholdPercent` | `97` | Quota-utilization threshold in percent. Checked before every start and, from the live rate-limit events, also for running agents: at the threshold the agent is ended, the work saved, the task interrupted and the agent blocked until the window resets. |
 | `reimportMinutes` | `30` | Jira import cache and work --jql refresh interval in minutes; --reimport forces refresh. |
 | `phaseTests` | object (see child fields) | Bundled epic test planning. |
 | `phaseTests.enabled` | `true` | Plan phase-test tasks automatically. They need Docker; the container sets `ARDAI_PHASE_TESTS=off` unless `compose.docker.yaml` is enabled. The environment variable `ARDAI_PHASE_TESTS` (`on`/`off`) overrides this field. |

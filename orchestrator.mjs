@@ -284,6 +284,8 @@ function selectTask(agent) {
 // ---------------------------------------------------------------- Ausführung
 
 const activeRuns = new Map();
+const liveRuns = new Map(); // Agent -> laufender AgentRun (für die Live-Prüfung der Kontingentschwelle)
+const quotaStops = new Set(); // Aufgaben-IDs: Agent wird wegen der Kontingentschwelle beendet
 let wake = () => {};
 
 async function startTask(agent, task) {
@@ -358,8 +360,9 @@ async function startTask(agent, task) {
   const p = run.start()
     .then((outcome) => finishTask(agent, task, wt, outcome))
     .catch((err) => log(`${task.id}: Fehler bei Auswertung`, err.stack))
-    .finally(() => { activeRuns.delete(agent); wake(); });
+    .finally(() => { activeRuns.delete(agent); liveRuns.delete(agent); wake(); });
   activeRuns.set(agent, p);
+  liveRuns.set(agent, run);
   // PID im State, damit "ardai stop" auch aus einem anderen Prozess (CLI/Web) abbrechen kann
   task.pid = run.pid;
   state.agents[agent].pid = run.pid;
@@ -448,6 +451,18 @@ function readResult(wt) {
 
 async function finishTask(agent, task, wt, outcome) {
   (task.sessions ||= {})[agent] = outcome.sessionId;
+  if (quotaStops.delete(task.id) && !stopRequested.has(task.id)) {
+    // Schwelle erreicht: Stand sichern, nicht als Fehlschlag/Outage werten; ein anderer (oder derselbe nach dem Reset) Agent macht weiter.
+    try { git.autosaveAndRelease(wt, task.branch, 'Kontingentschwelle'); } catch (err) { log('Autosave fehlgeschlagen', err.message); }
+    const a = state.agents[agent];
+    a.runningTask = null; a.pid = null;
+    task.pid = null; task.assignedAgent = null; task.lastAgent = agent;
+    task.status = 'interrupted';
+    task.attempts = Math.max(0, (task.attempts || 1) - 1);
+    addNote(task, `Kontingentschwelle von ${agent} erreicht, Lauf beendet; ${agent} gesperrt bis ${a.blockedUntil ? new Date(a.blockedUntil).toLocaleString('de-DE') : 'zum Zurücksetzen'}.`);
+    save();
+    return;
+  }
   if (freshStops.delete(task.id) && !stopRequested.has(task.id)) {
     // Geplanter Sitzungswechsel: Stand sichern, nicht als Fehlschlag/Outage werten, gleich neu starten.
     try { git.autosaveAndRelease(wt, task.branch, 'Sitzungswechsel'); } catch (err) { log('Autosave fehlgeschlagen', err.message); }
@@ -606,6 +621,34 @@ function retryOrFail(task, reason) {
 // ---------------------------------------------------------------- Token-Budget je Aufgabe
 
 const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
+// Kontingentschwelle auch für laufende Agenten: bisher wurde sie nur vor dem Start neuer Läufe geprüft, und die Claude-Fenster
+// erst nach Laufende gespeichert. Jetzt zählen die laufenden Ereignisse; bei Erreichen wird der Agent beendet (Stand gesichert,
+// Aufgabe unterbrochen, Agent bis zum Zurücksetzen gesperrt) statt das Kontingent ganz zu verbrauchen.
+function enforceQuota() {
+  if (!isRunner) return;
+  const threshold = config.quotaThresholdPercent;
+  const now = Date.now();
+  for (const [agent, run] of liveRuns) {
+    const cfg = agentCfgFor(agent);
+    const task = state.tasks.find((t) => t.id === state.agents[agent]?.runningTask);
+    if (!task || stopRequested.has(task.id) || quotaStops.has(task.id) || cfg.allowOverage) continue;
+    let resetsAt = null, detail = '';
+    if (cfg.kind === 'claude' && run.rateLimit?.windows) {
+      state.agents[agent].windows = run.rateLimit.windows;
+      const full = Object.entries(run.rateLimit.windows).filter(([, w]) => w.utilization * 100 >= threshold && w.resetsAt * 1000 > now);
+      if (full.length) { resetsAt = Math.max(...full.map(([, w]) => w.resetsAt * 1000)); detail = full.map(([k, w]) => `${k} ${Math.round(w.utilization * 100)} %`).join(', '); }
+    } else if (cfg.kind === 'codex' && cfg.sessionsDir) {
+      const q = latestCodexRateLimits(expandEnv(cfg.sessionsDir), threshold);
+      if (q?.exhausted && q.resetsAt > now && !(q.paidAvailable && cfg.allowOverage)) { resetsAt = q.resetsAt; detail = q.detail; }
+    }
+    if (!resetsAt) continue;
+    log(`${task.id}: Kontingentschwelle ${threshold} % erreicht (${agent}: ${detail}), Agent wird beendet.`);
+    quotaStops.add(task.id);
+    block(agent, resetsAt, `Kontingent ${detail}`);
+    killTree(task.pid);
+  }
+}
+
 const freshStops = new Set(); // Aufgaben-IDs: Agent wird nach gesichertem Teilziel beendet, die Aufgabe startet in neuer Sitzung
 const budgetStops = new Map(); // Aufgaben-ID -> 'review' | 'exceeded': Agent wird wegen des Budgets beendet
 // Tickets, die (auch indirekt) von dieser Aufgabe abhängen: wichtig für die Entscheidung über Zusatzbudget.
@@ -1569,6 +1612,7 @@ async function cmdRun(args, { source = null } = {}) {
       checkpointRunning();
       enforceBudgets();
       enforceFreshSessions();
+      enforceQuota();
       // Geplante Übergabe: nichts Neues mehr starten, übertragen sobald kein Agent mehr läuft.
       if (state.transfer) {
         if (transferDue(state, { running: activeRuns.size })) await performTransfer();
