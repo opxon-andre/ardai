@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { jiraSizeValue } from './lib/task-size.mjs';
+import { jiraSizeValue, schedulerSizeFromJira } from './lib/task-size.mjs';
 import { canBulkAction } from './lib/task-actions.mjs';
 // Orchestrator für Claude + Codex. Läuft ohne KI und damit unabhängig vom
 // Kontingent der Agenten. Bedienung: siehe README.md in diesem Ordner.
@@ -1293,6 +1293,13 @@ async function importTasks({ keys = [], jql = null, file = null, force = false }
       jiraSize: jiraSizeValue(it.jiraSize),
       resources: it.resources || [], size: ['S', 'M', 'L'].includes(it.size) ? it.size : 'M',
     };
+    // Die Jira-Größe ist maßgeblich; die Schätzung des Agenten bleibt nur als Hinweis (sizeEstimate).
+    const jiraMapped = schedulerSizeFromJira(fields.jiraSize);
+    if (jiraMapped) {
+      if (jiraMapped !== fields.size) log(`Größe ${it.id}: Jira ${fields.jiraSize} → ${jiraMapped} (Agent schätzte ${fields.size}).`);
+      fields.sizeEstimate = fields.size;
+      fields.size = jiraMapped;
+    }
     if (existing) {
       existing.jiraSize = fields.jiraSize;
       if (['ready', 'blocked'].includes(existing.status)) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { jiraSizeValue } from '../lib/task-size.mjs';
+import { jiraSizeValue, schedulerSizeFromJira } from '../lib/task-size.mjs';
 import { importPrompt } from '../lib/prompts.mjs';
 
 test('Jira Size preserves field values and handles missing or empty fields', () => {
@@ -16,4 +16,9 @@ test('Jira import explicitly requests the Size field independently of its estima
   assert.match(prompt, /"jiraSize": Originalwert des Jira-Felds/);
   assert.match(prompt, /Fehlt das Feld oder ist es leer: null/);
   assert.match(prompt, /Nicht schätzen/);
+});
+
+test('Jira Size maps to the scheduler size and ignores unmappable values', () => {
+  for (const [v, e] of [['S', 'S'], ['xs', 'S'], [{ value: 'M' }, 'M'], ['Medium', 'M'], ['L', 'L'], ['XL', 'L'], [{ name: 'Large' }, 'L'], ['Groß', 'L']]) assert.equal(schedulerSizeFromJira(v), e);
+  for (const v of [null, '', '5', 3, 'foo']) assert.equal(schedulerSizeFromJira(v), null);
 });

@@ -730,7 +730,7 @@ test('clean removes an unstarted task without queueing Jira updates, including p
   assert.deepEqual(saved.sourceActions, []);
 });
 
-test('import preserves Jira Size separately and refreshes it even on started tasks', (t) => {
+test('import takes the scheduler size from Jira Size, keeps the agent estimate, and refreshes it even on started tasks', (t) => {
   const f = fixture(t);
   const file = path.join(f.root, 'tasks.json');
   fs.writeFileSync(file, JSON.stringify([
@@ -742,7 +742,10 @@ test('import preserves Jira Size separately and refreshes it even on started tas
   let saved = f.read();
   assert.equal(saved.tasks[0].jiraSize, 'XL');
   assert.equal(saved.tasks[0].status, 'failed');
-  assert.equal(saved.tasks.find((x) => x.id === 'NEW-SIZE').size, 'S');
+  assert.equal(saved.tasks.find((x) => x.id === 'NEW-SIZE').size, 'L');
+  assert.equal(saved.tasks.find((x) => x.id === 'NEW-SIZE').sizeEstimate, 'S');
+  assert.equal(saved.tasks.find((x) => x.id === 'NO-SIZE').size, 'L');
+  assert.equal(saved.tasks.find((x) => x.id === 'NO-SIZE').sizeEstimate, undefined);
   assert.equal(saved.tasks.find((x) => x.id === 'NEW-SIZE').jiraSize, 'Large');
   assert.equal(saved.tasks.find((x) => x.id === 'NO-SIZE').jiraSize, null);
   fs.writeFileSync(file, JSON.stringify([{ id: 'ARDAI-A1', jiraSize: '' }]));
