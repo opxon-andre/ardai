@@ -22,7 +22,7 @@ node(metadata, 'Description', {'{http://www.w3.org/XML/1998/namespace}space': 'p
 node(metadata, 'Tags', text='ardai,orchestrator,native')
 node(metadata, 'Categories', text=','.join(package['categories']))
 properties = node(metadata, 'Properties')
-for key, value in [('Engine', package['engines']['vscode']), ('ExtensionKind', 'ui'), ('LocalizedLanguages', 'de')]:
+for key, value in [('Engine', package['engines']['vscode']), ('ExtensionKind', ','.join(package['extensionKind'])), ('LocalizedLanguages', 'de')]:
     node(properties, 'Property', {'Id': 'Microsoft.VisualStudio.Code.' + key, 'Value': value})
 installation = node(manifest, 'Installation')
 node(installation, 'InstallationTarget', {'Id': 'Microsoft.VisualStudio.Code'})

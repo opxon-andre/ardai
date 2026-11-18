@@ -65,6 +65,13 @@ function printActivity(agent, taskId, a) {
   console.log(`${t} ${agent}/${taskId} ${ACTIVITY_MARK[a.kind] || '•'} ${a.text}`);
 }
 
+// Installation-level distributed commands never load a project's state or secrets.
+if (process.argv[2] === 'distributed') {
+  try { const { runDistributed } = await import('./lib/distributed/cli.mjs'); await runDistributed(process.argv.slice(3)); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+  // serve returns only after its own shutdown; never enter the project CLI.
+  process.exit(process.exitCode || 0);
+}
 let envFileUsed = null;
 try { loadManagedEnvironment(); envFileUsed = loadEnvironment(); agentNice(); } catch (err) { console.error(err.message); process.exit(1); }
 const [cmd, ...args] = process.argv.slice(2);
@@ -1663,7 +1670,7 @@ async function startUi({ open = false } = {}) {
         return { message: result.reachable ? `erreichbar: ${result.detail}` : `nicht erreichbar: ${result.detail}`, data: result };
       }
       if (action === 'instance-add') {
-        try { new URL(String(body.url)); } catch { throw new Error('Adresse ist keine gültige URL (z. B. https://host/ardai oder http://192.168.1.5:4711).'); }
+        try { new URL(String(body.url)); } catch { throw new Error('Adresse ist keine gültige URL (z. B. https://host/ardai oder http://worker.example.org:4711).'); }
         // Verbindungstest: antwortet dort ardai? (Ohne Token genügt das.) Mit force trotzdem eintragen, z. B. für ein ausgeschaltetes Gerät.
         if (body.force !== true) {
           const probe = await probeInstance(String(body.url));
@@ -2426,6 +2433,7 @@ function printHelp(brand = DEFAULT_BRAND) {
     `  ${brand.cli} clean <TASK-ID>             Aufgabe verwerfen: Branch löschen, Jira unverändert`,
     `  ${brand.cli} serve [--lan] [--no-open] [--detach]  Web-Oberfläche (auch ohne laufenden Auftrag; --detach: im Hintergrund, Protokoll in .ardai/.orchestrator/serve.log)`,
     `  ${brand.cli} projects list|add <Repository> [Name]|remove <ID> Projekte verwalten`,
+    `  ${brand.cli} distributed help             optionale MQTT-Zentrale und Worker ohne Projektklon einrichten`,
     `  ${brand.cli} agent-enabled <agent> on|off Agent aktivieren/deaktivieren (laufende Aufgabe abschließen)`,
     `  ${brand.cli} overage <agent> on|off      kostenpflichtige Kontingente für einen Agenten erlauben (Standard: off)`,
     `  ${brand.cli} archive|unarchive <TASK-ID> [...] Aufgaben ins Archiv / zurückholen (fertige Aufgaben in main: automatisch)`,

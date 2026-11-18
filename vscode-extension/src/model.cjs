@@ -1,8 +1,10 @@
 'use strict';
 const { RpcClient, endpoint } = require('./client.cjs');
-const ACTIONS = ['stop', 'retry', 'clean', 'archive', 'unarchive'];
+const ACTIONS = ['stop', 'retry', 'clean', 'archive', 'unarchive', 'pause', 'activate'];
 const STATUS = { running: 'Läuft', ready: 'Bereit', interrupted: 'Unterbrochen', stopped: 'Gestoppt', failed: 'Fehlgeschlagen', done: 'Fertig',
-  blocked: 'Wartet auf Abhängigkeit', 'needs-human': 'Wartet auf Antwort', 'handed-over': 'Übergeben' };
+  blocked: 'Wartet auf Abhängigkeit', 'needs-human': 'Wartet auf Antwort', 'handed-over': 'Übergeben',
+  queued: 'Wartend', assigned: 'Zugeteilt', prepared: 'Vorbereitet', starting: 'Startet', stopping: 'Stoppt',
+  submission_pending: 'Wird übermittelt', handoff_pending: 'Übergabe läuft', reconciliation_required: 'Abgleich erforderlich', start_failed: 'Start fehlgeschlagen' };
 function validateSnapshot(snapshot) {
   if (snapshot?.version !== 1 || typeof snapshot.repository !== 'string' || !snapshot.repository || !Array.isArray(snapshot.instances) || !Array.isArray(snapshot.tasks)
     || snapshot.tasks.some((t) => !t || typeof t.id !== 'string' || typeof t.instanceId !== 'string' || !Array.isArray(t.remoteActions))) {
@@ -11,8 +13,8 @@ function validateSnapshot(snapshot) {
   return snapshot;
 }
 class Model {
-  constructor(context, { clientFactory = (url, token) => new RpcClient(url, token), now = Date.now, changed = () => {}, pollMs = 10000 } = {}) {
-    Object.assign(this, { context, clientFactory, now, changed, pollMs });
+  constructor(context, { clientFactory = (url, token) => new RpcClient(url, token), now = Date.now, changed = () => {}, pollMs = 10000, tokenChanged = () => {}, tokenRemoved = () => {} } = {}) {
+    Object.assign(this, { context, clientFactory, now, changed, pollMs, tokenChanged, tokenRemoved });
     this.connection = context.globalState.get('ardai.connection'); this.snapshot = null;
     this.online = false; this.error = null; this.generation = 0; this.pending = null; this.mutations = new Set();
   }
@@ -24,6 +26,7 @@ class Model {
     const snapshot = validateSnapshot(await this.clientFactory(normalized, token).call('ardai_console_snapshot'));
     if (generation !== this.generation) return;
     await this.context.secrets.store(this.key(normalized), token);
+    await this.tokenChanged(normalized,token);
     if (generation !== this.generation) return;
     const connection = { url: normalized, repository: snapshot.repository };
     await this.context.globalState.update('ardai.connection', connection);
@@ -35,7 +38,7 @@ class Model {
     this.generation++; const old = this.connection;
     this.connection = null; this.snapshot = null; this.online = false; this.error = null; this.changed();
     await this.context.globalState.update('ardai.connection', undefined);
-    if (old) await this.context.secrets.delete(this.key(old.url));
+    if (old) { await this.tokenRemoved(old.url); await this.context.secrets.delete(this.key(old.url)); }
   }
   async client() {
     if (!this.connection) throw new Error('Zuerst eine Verbindung zu ardai einrichten.');
@@ -51,7 +54,7 @@ class Model {
     const pending = (async () => {
       try {
         const client = await this.client();
-        if (registry) {
+        if (registry && this.snapshot?.backend !== 'distributed') {
           const listed = await client.call('ardai_instances_list', { refresh: true });
           if (listed.error) throw new Error('Gemeinsame Registry konnte nicht von Git abgerufen werden.');
         }
@@ -87,6 +90,7 @@ class Model {
     } finally { this.mutations.delete(id); await this.refresh(); }
   }
   async manage(kind, args) {
+    if (this.snapshot?.backend === 'distributed') throw new Error('Worker-Kopplung und Einrichtung erfolgen in der Weboberfläche.');
     if (!this.fresh() && !await this.refresh()) throw new Error(this.error || 'Verbindung nicht erreichbar.');
     const generation = this.generation;
     const repository = this.connection.repository;
@@ -95,6 +99,16 @@ class Model {
     const result = await client.call('ardai_instance_' + kind, { ...args, repository, confirm: true });
     if (generation === this.generation) await this.refresh();
     return result;
+  }
+  async installationCall(name, args) {
+    const generation = this.generation;
+    if (!await this.refresh()) throw new Error(this.error || 'Verbindung nicht erreichbar.');
+    if (generation !== this.generation) throw new Error('Verbindung geändert; Aktion abgebrochen.');
+    if (this.snapshot?.backend !== 'distributed') throw new Error('Neue ardai-Installation erforderlich.');
+    const repository = this.connection.repository, client = await this.client();
+    if (generation !== this.generation) throw new Error('Verbindung geändert; Aktion abgebrochen.');
+    try { return await client.call(name, { ...args, repository, confirm: true }); }
+    finally { if (generation === this.generation) await this.refresh(); }
   }
 }
 function duration(ms) {
@@ -106,7 +120,7 @@ function detail(task, snapshot, online) {
   if (!task) return 'Die Aufgabe ist nicht mehr in der aktuellen Ansicht enthalten.\n';
   const usage = snapshot.usage?.[task.id];
   return `${task.title || task.remoteTaskId || task.id}\n${'='.repeat(60)}\n\n` + [
-    ['Ticket', task.remoteTaskId || task.id], ['Instanz', task.instanceName || task.instanceId], ['Status', STATUS[task.status] || task.status],
+    ['Ticket', task.remoteTaskId || task.id], ['Projekt', task.projectName || task.projectId || snapshot.repository], ['Instanz', task.instanceName || task.instanceId], ['Status', STATUS[task.status] || task.status],
     ['Verbindung', online && task.remoteAvailable ? 'Aktuell' : 'Veralteter Stand / nicht steuerbar'], ['Stand', snapshot.at],
     ['Agent', task.assignedAgent || task.lastAgent || task.preferredAgent || '-'], ['Size (Jira)', task.jiraSize || '-'], ['Epic', task.epic || '-'],
     ['Branch', task.branch || '-'], ['Dauer inkl. Pausen', usage ? duration(usage.endMs - usage.startMs) : '-'],

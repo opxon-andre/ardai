@@ -1,6 +1,8 @@
 **
 !Dockerfile
+!.dockerignore
 !package.json
+!package-lock.json
 !config.json
 !brand.json
 !orchestrator.mjs
@@ -14,3 +16,10 @@
 !hooks/**
 !docker/
 !docker/**
+
+!deploy/
+!deploy/updater/
+!deploy/updater/daemon.py
+!deploy/updater/install.py
+!deploy/updater/README.md
+!deploy/updater/FIRST_UPDATE.md

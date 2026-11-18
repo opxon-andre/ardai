@@ -1,0 +1,70 @@
+name: ardai-zentrale
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
+    user: "${ARDAI_UID}:${ARDAI_GID}"
+    restart: unless-stopped
+    ports:
+      - "${ARDAI_MQTT_PORT}:4713"
+    volumes:
+      - type: bind
+        source: ${ARDAI_ROOT}/broker/mosquitto.conf
+        target: /mosquitto/config/mosquitto.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ARDAI_ROOT}/broker/data
+        target: /mosquitto/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ARDAI_ROOT}/tls/server.crt
+        target: /mosquitto/tls/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ARDAI_ROOT}/tls/server.key
+        target: /mosquitto/tls/server.key
+        read_only: true
+        bind:
+          create_host_path: false
+
+  central:
+    image: ${ARDAI_IMAGE}
+    build:
+      context: ${ARDAI_SOURCE_DIR}
+      args:
+        NODE_IMAGE: ${NODE_IMAGE}
+        DOCKER_CLI_IMAGE: ${DOCKER_CLI_IMAGE}
+        CODEX_VERSION: ${CODEX_VERSION}
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION}
+    init: true
+    user: "${ARDAI_UID}:${ARDAI_GID}"
+    restart: unless-stopped
+    command: ["distributed", "serve", "--root", "/var/lib/ardai"]
+    ports:
+      - "${ARDAI_HTTPS_PORT}:4710"
+    volumes:
+      - type: bind
+        source: ${ARDAI_ROOT}
+        target: /var/lib/ardai
+        bind:
+          create_host_path: false
+    environment:
+      ARDAI_API_TOKEN_FILE: ${ARDAI_API_TOKEN_FILE:-}
+      # Broker direkt über das gemeinsame Compose-Netz erreichen.
+      # Zertifikatsprüfung verwendet weiterhin den tatsächlichen TLS-Namen.
+      ARDAI_MQTT_CONNECT_URL: mqtts://mosquitto:4713
+      ARDAI_MQTT_SERVERNAME: ${ARDAI_TLS_SERVERNAME}
+      ARDAI_SECRETS_PATH: /var/lib/ardai/secrets
+      ARDAI_PUBLIC_URL: ${ARDAI_PUBLIC_URL}
+      ARDAI_OIDC_ISSUER: ${ARDAI_OIDC_ISSUER}
+      ARDAI_OIDC_CLIENT_ID: ${ARDAI_OIDC_CLIENT_ID}
+      ARDAI_OIDC_CLIENT_SECRET_FILE: ${ARDAI_OIDC_CLIENT_SECRET_FILE}
+      ARDAI_OIDC_GROUP: ${ARDAI_OIDC_GROUP}
+      ARDAI_OIDC_GROUPS_CLAIM: ${ARDAI_OIDC_GROUPS_CLAIM}
+      ARDAI_GIT_SHARED_BUDGET_PER_MINUTE: ${ARDAI_GIT_SHARED_BUDGET_PER_MINUTE}
+      ARDAI_JIRA_SHARED_BUDGET_PER_MINUTE: ${ARDAI_JIRA_SHARED_BUDGET_PER_MINUTE}

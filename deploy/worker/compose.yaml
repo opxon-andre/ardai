@@ -1,0 +1,40 @@
+name: ardai-worker
+
+services:
+  worker:
+    image: ${ARDAI_IMAGE}
+    build:
+      context: ${ARDAI_SOURCE_DIR}
+      args:
+        NODE_IMAGE: ${NODE_IMAGE}
+        DOCKER_CLI_IMAGE: ${DOCKER_CLI_IMAGE}
+        CODEX_VERSION: ${CODEX_VERSION}
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION}
+    init: true
+    user: "${ARDAI_UID}:${ARDAI_GID}"
+    restart: unless-stopped
+    command: ["distributed", "serve", "--root", "${ARDAI_ROOT}"]
+    ports:
+      - "${ARDAI_WORKER_PORT}:4711"
+    volumes:
+      - type: bind
+        source: ${ARDAI_ROOT}
+        target: ${ARDAI_ROOT}
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ARDAI_SECRETS_SOURCE}
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      ARDAI_WORKER_PUBLIC_URL: ${ARDAI_WORKER_PUBLIC_URL:-}
+      ARDAI_CENTRAL_PUBLIC_URL: ${ARDAI_CENTRAL_PUBLIC_URL:-}
+      ARDAI_API_TOKEN_FILE: ${ARDAI_API_TOKEN_FILE:-}
+      ARDAI_SECRETS_PATH: /run/secrets
+      ARDAI_UI_TOKEN_FILE: ${ARDAI_UI_TOKEN_FILE}
+      ARDAI_ADMIN_PASSWORD_FILE: ${ARDAI_ADMIN_PASSWORD_FILE}
+      ARDAI_GIT_TOKEN_FILE: ${ARDAI_GIT_TOKEN_FILE}
+      ARDAI_JIRA_EMAIL_FILE: ${ARDAI_JIRA_EMAIL_FILE}
+      ARDAI_JIRA_TOKEN_FILE: ${ARDAI_JIRA_TOKEN_FILE}

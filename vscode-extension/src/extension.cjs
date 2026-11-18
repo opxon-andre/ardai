@@ -1,6 +1,10 @@
 'use strict';
 const { Model, STATUS, detail } = require('./model.cjs');
 const { endpoint } = require('./client.cjs');
+const { configure: configureMcp, syncExisting, removePrivate } = require('./workspace-mcp.cjs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 
 function createExtension(vscode, context, dependencies = {}) {
   const changed = new vscode.EventEmitter();
@@ -9,7 +13,7 @@ function createExtension(vscode, context, dependencies = {}) {
   let disposed = false, configuring = false;
   let filter = context.workspaceState.get('ardai.instanceFilter', '');
   const pollMs = () => Math.max(5, Math.min(300, vscode.workspace.getConfiguration('ardai').get('refreshSeconds', 10))) * 1000;
-  const model = new Model(context, { ...dependencies, pollMs: pollMs(), changed: () => update() });
+  const model = new Model(context, { tokenChanged: syncExisting, tokenRemoved: removePrivate, ...dependencies, pollMs: pollMs(), changed: () => update() });
   function update() {
     if (disposed) return;
     if (filter && model.snapshot && !model.snapshot.instances.some((instance) => instance.id === filter)) {
@@ -30,7 +34,7 @@ function createExtension(vscode, context, dependencies = {}) {
     item.description = `${instance.online === true && model.fresh() ? 'online' : instance.online === undefined ? 'Status unbekannt' : 'offline / veraltet'}${group ? ` · ${tasks.length} Aufgaben` : ''}`;
     item.tooltip = [instance.name, instance.url, instance.error, instance.at ? 'Letzter Stand: ' + new Date(instance.at).toLocaleString() : ''].filter(Boolean).join('\n');
     item.iconPath = new vscode.ThemeIcon(instance.online && model.fresh() ? 'remote' : 'warning');
-    item.contextValue = instance.self || instance.id === model.snapshot?.self ? 'ardaiSelf' : 'ardaiInstance';
+    item.contextValue = model.snapshot?.backend === 'distributed' ? (model.snapshot.mode === 'central' && instance.self ? 'ardaiSelf' : 'ardaiDistributedWorker') : instance.self || instance.id === model.snapshot?.self ? 'ardaiSelf' : 'ardaiInstance';
     return item;
   }
   function taskItem(task) {
@@ -38,7 +42,7 @@ function createExtension(vscode, context, dependencies = {}) {
     item.id = 'task:' + task.id; item.taskId = task.id; item.connection = model.connection;
     const actions = model.actions(task);
     item.contextValue = 'ardaiTask.' + actions.join('.');
-    item.description = `${STATUS[task.status] || task.status} · ${task.assignedAgent || task.lastAgent || task.preferredAgent || '-'}${task.archivedAt ? ' · archiviert' : ''}`;
+    item.description = `${task.projectName ? task.projectName + ' · ' : ''}${STATUS[task.status] || task.status} · ${task.assignedAgent || task.lastAgent || task.preferredAgent || '-'}${task.archivedAt ? ' · archiviert' : ''}`;
     item.tooltip = detail(task, model.snapshot, model.fresh());
     item.iconPath = new vscode.ThemeIcon({ running: 'play-circle', done: 'pass', failed: 'error', stopped: 'debug-pause', 'needs-human': 'question', 'handed-over': 'arrow-right' }[task.status] || 'circle-outline');
     item.command = { command: 'ardai.task.details', title: 'Aufgabendetails', arguments: [item] };
@@ -90,10 +94,33 @@ function createExtension(vscode, context, dependencies = {}) {
       const url = await vscode.window.showInputBox({ title: 'ardai verbinden', prompt: 'Adresse der Zentrale oder eines Workers (MCP muss aktiv sein)', value: model.connection?.url || 'http://127.0.0.1:4711', ignoreFocusOut: true,
         validateInput: (value) => { try { endpoint(value); } catch (error) { return error.message; } } });
       if (!url) return;
-      const token = await vscode.window.showInputBox({ title: 'API-Token', prompt: 'ARDAI_API_TOKEN der verbundenen Instanz', password: true, ignoreFocusOut: true });
+      const token = await vscode.window.showInputBox({ title: 'API-Token', prompt: 'Instanz-Token aus der ardai-Web-UI: MCP-Zugänge dieser Instanz', password: true, ignoreFocusOut: true });
       if (!token) return;
       await model.connect(url, token); filter = ''; await context.workspaceState.update('ardai.instanceFilter', ''); update();
     } finally { configuring = false; }
+  });
+  register('ardai.mcp.configureWorkspace', async () => {
+    if (!vscode.workspace.isTrusted && vscode.workspace.isTrusted !== undefined) throw new Error('Workspace zuerst als vertrauenswürdig öffnen.');
+    const folders=vscode.workspace.workspaceFolders||[];
+    if(!folders.length)throw new Error('Zuerst einen Projektordner in VS Code öffnen.');
+    if(vscode.env?.remoteName && context.extension?.extensionKind===vscode.ExtensionKind?.UI)throw new Error('ardai Control für diesen Remote-/WSL-Workspace installieren.');
+    const folder=folders.length===1?folders[0]:(await vscode.window.showQuickPick(folders.map(folder=>({label:folder.name,folder})),{title:'Workspace für Codex und Claude auswählen'}))?.folder;
+    if(!folder)return;
+    if(!['file','vscode-remote'].includes(folder.uri.scheme))throw new Error('MCP-Einrichtung benötigt einen lokalen oder Remote-Datei-Workspace.');
+    const targets=[path.join(folder.uri.fsPath,'.codex/config.toml'),path.join(folder.uri.fsPath,'.mcp.json')];
+    if((vscode.workspace.textDocuments||[]).some(d=>d.isDirty&&targets.includes(d.uri.fsPath)))throw new Error('Offene Änderungen an .codex/config.toml bzw. .mcp.json zuerst speichern.');
+    if(!model.connection)throw new Error('Zuerst die gewünschte Zentrale oder den Worker über „ardai: Verbinden“ auswählen.');
+    const connection=model.connection;
+    if(!await model.refresh())throw new Error(model.error||'ardai ist nicht erreichbar.');
+    ensureConnection(connection);
+    const selection=await vscode.window.showQuickPick([{label:'Keine feste Projektzuordnung',projectId:null},...(model.snapshot.projects||[]).map(p=>({label:p.name,description:p.projectId,projectId:p.projectId}))],{title:'Projekt dieses Workspaces in ardai (optional)'});
+    if(!selection)return;
+    try{const version=execFileSync('node',['--version'],{timeout:5000,encoding:'utf8',stdio:['ignore','pipe','ignore']});if(Number(version.trim().replace(/^v/,'').split('.')[0])<18)throw new Error();}catch{throw new Error('Node.js ab Version 18 muss in dieser lokalen bzw. Remote-Umgebung im PATH verfügbar sein.');}
+    const token=await context.secrets.get(model.key(connection.url));ensureConnection(connection);
+    if(!token)throw new Error('Instanz-Token fehlt. Erneut verbinden.');
+    const result=(dependencies.configureWorkspaceMcp||configureMcp)({workspace:folder.uri.fsPath,url:connection.url,token,projectId:selection.projectId});
+    await vscode.window.showInformationMessage('ardai-MCP für Codex und Claude in „'+folder.name+'“ eingerichtet. Beide Clients neu starten und ihre MCP-Freigabe bestätigen. Andere Instanzen lassen sich zusätzlich einrichten.');
+    return result;
   });
   register('ardai.disconnect', async () => { await model.disconnect(); });
   register('ardai.refresh', async () => { if (!await model.refresh(true) && model.error) throw new Error(model.error); });
@@ -107,7 +134,7 @@ function createExtension(vscode, context, dependencies = {}) {
     documents.set(uri.toString(), uri);
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true });
   });
-  for (const [action, label] of [['stop', 'Stoppen'], ['retry', 'Fortsetzen'], ['clean', 'Verwerfen (Clean)'], ['archive', 'Archivieren'], ['unarchive', 'Wiederherstellen']]) {
+  for (const [action, label] of [['stop', 'Stoppen'], ['retry', 'Fortsetzen'], ['clean', 'Verwerfen (Clean)'], ['archive', 'Archivieren'], ['unarchive', 'Wiederherstellen'], ['pause', 'Pausieren'], ['activate', 'Aktivieren']]) {
     register('ardai.task.' + action, async (item) => {
       const task = await chooseTask(item); if (!task) return;
       if (!model.actions(task).includes(action)) throw new Error('Aktion aktuell nicht möglich oder Daten veraltet.');
@@ -126,6 +153,7 @@ function createExtension(vscode, context, dependencies = {}) {
   }
   register('ardai.instance.add', async () => {
     if (!model.connection) throw new Error('Zuerst mit ardai verbinden.');
+    if (model.snapshot?.backend === 'distributed') throw new Error('Worker über die Weboberfläche koppeln: ardai: Weboberfläche öffnen.');
     const connection = model.connection;
     const name = await vscode.window.showInputBox({ title: 'Instanz anlegen', prompt: 'Name in der gemeinsamen Instanzregistry', validateInput: (v) => !v.trim() || v.trim().length > 80 ? 'Name mit 1–80 Zeichen eingeben.' : undefined });
     if (!name) return;
@@ -139,6 +167,7 @@ function createExtension(vscode, context, dependencies = {}) {
   });
   async function setToken(instance, connection = model.connection) {
     ensureConnection(connection);
+    if (model.snapshot?.backend === 'distributed') throw new Error('Die neue Architektur verwendet individuelle MQTT-Zugänge aus der Worker-Kopplung.');
     const token = await vscode.window.showInputBox({ title: `API-Token für ${instance.name || instance.id}`, prompt: 'Wird auf der verbundenen ardai-Instanz gespeichert, nicht in Git.', password: true, ignoreFocusOut: true,
       validateInput: (value) => value.trim().length < 32 ? 'Mindestens 32 Zeichen eingeben.' : undefined });
     if (!token) return;
@@ -148,6 +177,7 @@ function createExtension(vscode, context, dependencies = {}) {
   }
   register('ardai.instance.token', async (item) => { const instance = await chooseInstance(item); if (instance) await setToken(instance); });
   register('ardai.instance.remove', async (item) => {
+    if (model.snapshot?.backend === 'distributed') throw new Error('Kopplung über die Weboberfläche verwalten: ardai: Weboberfläche öffnen.');
     const instance = await chooseInstance(item); if (!instance) return;
     const connection = model.connection;
     if (instance.self || instance.id === model.snapshot.self) throw new Error('Die verbundene Instanz kann hier nicht entfernt werden.');
@@ -155,6 +185,39 @@ function createExtension(vscode, context, dependencies = {}) {
     ensureConnection(connection);
     await model.manage('remove', { id: instance.id });
     await vscode.window.showInformationMessage('Registrierung entfernt.');
+  });
+  register('ardai.openWeb', async () => {
+    if (!model.connection) throw new Error('Zuerst mit ardai verbinden.');
+    const url = model.connection.url.replace(/\/mcp$/, '/');
+    await vscode.env.openExternal(vscode.Uri.parse(url));
+  });
+  register('ardai.task.submit', async () => {
+    if (model.snapshot?.backend !== 'distributed') throw new Error('Für neue Aufträge mit der neuen ardai-Installation verbinden.');
+    const connection = model.connection;
+    const projects = model.snapshot.projects || [];
+    if (!projects.length) throw new Error('Noch kein Projekt. Erstes Projekt über die Weboberfläche anlegen.');
+    const project = await vscode.window.showQuickPick(projects.map((p) => ({ label: p.name, description: p.projectId, projectId: p.projectId })), { title: 'Projekt für neuen Auftrag' });
+    if (!project) return;
+    const title = await vscode.window.showInputBox({ title: 'Neuer Auftrag', prompt: 'Kurzer, konkreter Titel', validateInput: (s) => !s.trim() || s.length > 1000 ? 'Titel mit 1–1000 Zeichen eingeben.' : undefined });
+    if (!title) return;
+    const description = await vscode.window.showInputBox({ title: 'Auftragsbeschreibung', prompt: 'Anforderung und Abnahmekriterien (optional)' });
+    if (description === undefined) return;
+    if (await vscode.window.showWarningMessage(`Auftrag „${title}“ in ${project.label} einreichen? ${model.snapshot.mode === 'central' ? 'Zuweisung über den Projektpool.' : 'Ausführung direkt auf diesem Worker.'}`, { modal: true }, 'Einreichen') !== 'Einreichen') return;
+    ensureConnection(connection);
+    const result = await model.installationCall('ardai_installation_submit', { projectId: project.projectId, taskId: randomUUID(), submissionId: randomUUID(), title, description });
+    await vscode.window.showInformationMessage(result.message);
+  });
+  for (const [desired, label] of [['paused', 'Pausieren'], ['active', 'Aktivieren']]) register('ardai.worker.' + desired, async (item) => {
+    if (model.snapshot?.backend !== 'distributed') throw new Error('Neue ardai-Installation erforderlich.');
+    const connection = model.connection;
+    if (item?.connection) ensureConnection(item.connection);
+    const workers = model.snapshot.instances.filter((i) => model.snapshot.mode !== 'central' || !i.self);
+    const worker = item?.instance || (await vscode.window.showQuickPick(workers.map((i) => ({ label: i.name, instance: i })), { title: 'Worker auswählen' }))?.instance;
+    if (!worker) return;
+    if (await vscode.window.showWarningMessage(`${label}: ${worker.name}? Aktive Arbeit läuft bei einer Pause aus.`, { modal: true }, label) !== label) return;
+    ensureConnection(connection);
+    const result = await model.installationCall('ardai_installation_worker_control', { workerId: worker.id, desired });
+    await vscode.window.showInformationMessage(result.message);
   });
   let timer;
   function schedule() {

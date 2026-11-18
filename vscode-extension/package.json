@@ -2,7 +2,7 @@
   "name": "ardai-control",
   "displayName": "ardai Control",
   "description": "Native Aufgaben- und Instanzverwaltung für ardai-Worker und Zentralen.",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "publisher": "opxon",
   "license": "MIT",
   "engines": {
@@ -13,6 +13,7 @@
   ],
   "main": "./src/extension.cjs",
   "extensionKind": [
+    "workspace",
     "ui"
   ],
   "activationEvents": [
@@ -114,6 +115,48 @@
         "title": "Aufgabe wiederherstellen",
         "category": "ardai",
         "icon": "$(discard)"
+      },
+      {
+        "command": "ardai.task.pause",
+        "title": "Aufgabe pausieren",
+        "category": "ardai",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "ardai.task.activate",
+        "title": "Aufgabe aktivieren",
+        "category": "ardai",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "ardai.task.submit",
+        "title": "Auftrag einreichen",
+        "category": "ardai",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ardai.openWeb",
+        "title": "Weboberfläche öffnen",
+        "category": "ardai",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "ardai.worker.paused",
+        "title": "Worker pausieren",
+        "category": "ardai",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "ardai.worker.active",
+        "title": "Worker aktivieren",
+        "category": "ardai",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "ardai.mcp.configureWorkspace",
+        "title": "MCP für Codex und Claude im Workspace einrichten",
+        "category": "ardai",
+        "icon": "$(tools)"
       }
     ],
     "viewsContainers": {
@@ -182,6 +225,21 @@
           "command": "ardai.instance.add",
           "when": "view == ardai.instances",
           "group": "navigation@1"
+        },
+        {
+          "command": "ardai.task.submit",
+          "when": "view == ardai.tasks",
+          "group": "navigation@4"
+        },
+        {
+          "command": "ardai.openWeb",
+          "when": "view == ardai.tasks",
+          "group": "navigation@4"
+        },
+        {
+          "command": "ardai.mcp.configureWorkspace",
+          "when": "view == ardai.instances",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -219,6 +277,26 @@
           "command": "ardai.task.unarchive",
           "when": "view == ardai.tasks && viewItem =~ /\\.unarchive(\\.|$)/",
           "group": "task@4"
+        },
+        {
+          "command": "ardai.task.pause",
+          "when": "view == ardai.tasks && viewItem =~ /\\.pause(\\.|$)/",
+          "group": "task@0"
+        },
+        {
+          "command": "ardai.task.activate",
+          "when": "view == ardai.tasks && viewItem =~ /\\.activate(\\.|$)/",
+          "group": "task@0"
+        },
+        {
+          "command": "ardai.worker.paused",
+          "when": "view == ardai.instances && viewItem == ardaiDistributedWorker",
+          "group": "worker@0"
+        },
+        {
+          "command": "ardai.worker.active",
+          "when": "view == ardai.instances && viewItem == ardaiDistributedWorker",
+          "group": "worker@0"
         }
       ]
     }

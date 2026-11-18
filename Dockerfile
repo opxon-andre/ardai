@@ -16,16 +16,28 @@ RUN npm install --global "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 WORKDIR /opt/ardai
-COPY package.json config.json brand.json orchestrator.mjs LICENSE AGENT_PROTOCOL.md ./
+COPY Dockerfile .dockerignore package.json package-lock.json config.json brand.json orchestrator.mjs LICENSE AGENT_PROTOCOL.md ./
+RUN npm ci --omit=dev --ignore-scripts
 COPY lib/ ./lib/
 COPY assets/ ./assets/
 COPY hooks/ ./hooks/
 COPY docker/ ./docker/
+COPY deploy/updater/daemon.py deploy/updater/install.py deploy/updater/README.md deploy/updater/FIRST_UPDATE.md ./deploy/updater/
 # Windows checkouts may use CRLF; "#!/usr/bin/env node\r" would not start on Linux.
-RUN sed -i 's/\r$//' orchestrator.mjs docker/*.mjs hooks/* \
+# COPY preserves source modes but uses root ownership. Keep application code
+# readable/traversable for the runtime UID even after an archive with umask 077.
+RUN chmod -R a+rX /opt/ardai \
+    && sed -i 's/\r$//' orchestrator.mjs docker/*.mjs hooks/* \
     && chmod +x orchestrator.mjs docker/git-askpass.mjs \
     && npm install --global /opt/ardai \
     && codex --version && claude --version && docker compose version
+ARG ARDAI_VERSION=development
+ARG ARDAI_REVISION=unknown
+LABEL org.opencontainers.image.title="ardai" \
+      org.opencontainers.image.version=$ARDAI_VERSION \
+      org.opencontainers.image.revision=$ARDAI_REVISION \
+      io.opxon.ardai.update.protocol="1" \
+      io.opxon.ardai.state.schema="1"
 ENV HOME=/home/node GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/opt/ardai/docker/git-askpass.mjs
 USER node
 WORKDIR /workspace

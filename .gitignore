@@ -46,6 +46,30 @@ todo/
 # Private deployment notes (the public CONTAINER.md is the generic version)
 CONTAINER.local.md
 
+# Local tooling, deployment notes and release metadata
+/.codex/
+# Keep the generic deployment templates reviewable.
+/deploy/ABNAHME.md
+/deploy/README.md
+/deploy/PLUGIN.md
+/deploy/zentrale/README.md
+/deploy/zentrale/UPDATE.md
+/deploy/worker/README.md
+/deploy/updater/RELEASE.json
+/docs/CODE_REVIEW_GRAPH.md
+!deploy/zentrale/compose.yaml
+!deploy/worker/compose.yaml
+
 vscode-extension/dist/
 
+# Generated deployment bundles; source and update instructions remain reviewable.
+deploy/zentrale/releases/*.tar.gz
+deploy/zentrale/releases/*.sha256
+
 test/.setup-container-*/
+
+# Python host updater caches
+__pycache__/
+*.pyc
+
+deploy/updater/releases/

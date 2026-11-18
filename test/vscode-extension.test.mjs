@@ -164,6 +164,39 @@ test('RPC transport authenticates, preserves proxy prefixes, refuses redirects a
   for (const value of ['file:///tmp/x', 'https://user:password@host/', 'https://host/?t=token']) assert.throws(() => endpoint(value));
 });
 
+test('distributed native commands submit with project identity, pause workers and avoid the legacy Git registry', async () => {
+  const ctx = context(), mock = vscodeMock(), calls = [], opened = [];
+  mock.vscode.env = { openExternal: async (uri) => opened.push(uri) };
+  mock.vscode.Uri.parse = (url) => url;
+  const data = { ...snapshot(), backend: 'distributed', repository: 'installation:one', projects: [{ projectId: 'project-one', name: 'One' }] };
+  data.tasks[0].remoteActions = ['pause'];
+  const app = createExtension(mock.vscode, ctx, { setInterval: () => 0, clientFactory: () => ({ call: async (name, args) => {
+    calls.push({ name, args }); return name === 'ardai_console_snapshot' ? data : { message: 'saved' };
+  } }) });
+  await app.model.connect('https://server.invalid/ardai', 'token');
+  await mock.commands.get('ardai.refresh')();
+  assert.equal(calls.some((c) => c.name === 'ardai_instances_list'), false);
+  mock.inputs.push('Small task', 'Acceptance criteria'); mock.warnings.push('Einreichen');
+  await mock.commands.get('ardai.task.submit')();
+  const submission = calls.find((c) => c.name === 'ardai_installation_submit').args;
+  assert.equal(submission.projectId, 'project-one'); assert.equal(submission.title, 'Small task');
+  assert.match(submission.taskId, /^[0-9a-f-]{36}$/); assert.notEqual(submission.taskId, submission.submissionId);
+  assert.equal(submission.repository, 'installation:one'); assert.equal(submission.confirm, true);
+  mock.warnings.push('Pausieren'); await mock.commands.get('ardai.worker.paused')();
+  assert.equal(calls.find((c) => c.name === 'ardai_installation_worker_control').args.workerId, 'a');
+  const root = app.tasksProvider.getChildren()[0], item = app.tasksProvider.getChildren(root)[0];
+  mock.warnings.push('Pausieren'); await mock.commands.get('ardai.task.pause')(item);
+  assert.equal(calls.find((c) => c.name === 'ardai_console_action').args.action, 'pause');
+  await mock.commands.get('ardai.instance.add')();
+  assert.equal(calls.some((c) => c.name === 'ardai_instance_add'), false);
+  await mock.commands.get('ardai.openWeb')(); assert.deepEqual(opened, ['https://server.invalid/ardai/']);
+  data.projects = []; const before = calls.filter((c) => c.name === 'ardai_installation_submit').length;
+  await mock.commands.get('ardai.task.submit')();
+  assert.equal(calls.filter((c) => c.name === 'ardai_installation_submit').length, before);
+  assert.ok(mock.messages.some((m) => typeof m === 'string' && m.includes('Erstes Projekt')));
+  app.dispose();
+});
+
 test('VSIX builder includes only the native extension and its entry point', () => {
   const { spawnSync } = require('node:child_process');
   const result = spawnSync('python3', ['vscode-extension/scripts/package.py'], { cwd: new URL('../', import.meta.url), encoding: 'utf8' });
@@ -173,11 +206,14 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
-with ZipFile(next(Path('vscode-extension/dist').glob('*.vsix'))) as z:
+current=json.loads(Path('vscode-extension/package.json').read_text())
+with ZipFile(Path('vscode-extension/dist') / ('ardai-control-'+current['version']+'.vsix')) as z:
  assert z.testzip() is None
  package = json.loads(z.read('extension/package.json'))
  assert package['main'].replace('./', 'extension/') in z.namelist()
  assert 'extension/media/ardai.svg' in z.namelist()
+ assert 'extension/src/mcp-bridge.cjs' in z.namelist()
+ assert 'extension/src/workspace-mcp.cjs' in z.namelist()
  assert len(package['contributes']['views']['ardai']) == 2
  assert not any('token' in n.lower() or '.env' in n for n in z.namelist())
  for n in z.namelist():
@@ -186,4 +222,18 @@ with ZipFile(next(Path('vscode-extension/dist').glob('*.vsix'))) as z:
  ET.fromstring(z.read('[Content_Types].xml'))
 `], { cwd: new URL('../', import.meta.url), encoding: 'utf8' });
   assert.equal(verify.status, 0, verify.stderr);
+});
+
+
+test('workspace MCP command reuses the connected instance token and optional project without editing agent logins', async () => {
+ const ctx=context(),mock=vscodeMock(),configured=[];
+ mock.vscode.workspace.isTrusted=true;mock.vscode.workspace.workspaceFolders=[{name:'Other project',uri:{scheme:'file',fsPath:'/some/other-project'}}];
+ mock.vscode.window.showQuickPick=async items=>items.find(i=>i.projectId==='project-one')||items[0];
+ const data={...snapshot(),backend:'distributed',repository:'installation:one',projects:[{name:'One',projectId:'project-one'}]};
+ const app=createExtension(mock.vscode,ctx,{setInterval:()=>0,tokenChanged:()=>{},tokenRemoved:()=>{},clientFactory:()=>({call:async()=>data}),configureWorkspaceMcp:options=>{configured.push(options);return {id:'configured'}}});
+ const token='workspace-instance-token-32-characters';await app.model.connect('https://central.invalid',token);
+ await mock.commands.get('ardai.mcp.configureWorkspace')();
+ assert.equal(configured.length,1);assert.equal(configured[0].token,token);assert.equal(configured[0].url,'https://central.invalid/mcp');assert.equal(configured[0].workspace,'/some/other-project');assert.equal(configured[0].projectId,'project-one');
+ mock.vscode.workspace.isTrusted=false;await mock.commands.get('ardai.mcp.configureWorkspace')();assert.equal(configured.length,1);assert.ok(mock.messages.some(m=>typeof m==='string'&&m.includes('vertrauenswürdig')));
+ app.dispose();
 });

@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { InstallationStore } from '../lib/distributed/store.mjs';
+import { initializeWorker } from '../lib/distributed/registry.mjs';
+import { createProject, bindProject, updateProject } from '../lib/distributed/projects.mjs';
+import { SharedBudgetProtocol } from '../lib/distributed/shared-budget.mjs';
+import { fingerprint } from '../lib/distributed/protocol.mjs';
+import { ProjectExecutor } from '../lib/distributed/executor.mjs';
+
+test('distributed executor reuses a real agent process and Git merge/push, isolates its home and keeps running configuration stable', async (t) => {
+  const root = fs.mkdtempSync('/tmp/ardai-executor-'), installation = path.join(root, 'installation');
+  const store = new InstallationStore(installation); initializeWorker(store);
+  let budgetStore;
+  t.after(() => { budgetStore?.close(); store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const bare = path.join(root, 'remote.git'), seed = path.join(root, 'seed'), clone = path.join(root, 'clone');
+  git('init', '--bare', '-q', '--initial-branch=main', bare); git('init', '-q', '--initial-branch=main', seed);
+  git('-C', seed, 'config', 'user.name', 'Test'); git('-C', seed, 'config', 'user.email', 'test@example.org');
+  fs.writeFileSync(path.join(seed, 'README.md'), 'initial'); git('-C', seed, 'add', '.'); git('-C', seed, 'commit', '-qm', 'initial');
+  git('-C', seed, 'branch', 'integration'); git('-C', seed, 'remote', 'add', 'origin', bare); git('-C', seed, 'push', '-q', '--all', 'origin');
+  git('clone', '-q', bare, clone); git('-C', clone, 'config', 'user.name', 'Test'); git('-C', clone, 'config', 'user.email', 'test@example.org');
+  const url = 'https://example.org/team/executor.git';
+  git('-C', clone, 'remote', 'set-url', 'origin', url);
+  const fake = path.join(root, 'agent.mjs');
+  fs.writeFileSync(fake, `import fs from 'node:fs';fs.writeFileSync('implemented.txt',process.env.HOME);fs.writeFileSync('.ardai/.orchestrator-run/result.json',JSON.stringify({status:'done',tests:[],questions:[]}));for(let i=0;i<1000&&!fs.existsSync(${JSON.stringify(path.join(root,'release-agent'))});i++)await new Promise(r=>setTimeout(r,5));console.log(JSON.stringify({type:'turn.completed'}));`);
+  const agentsFile = path.join(root, 'agents.json');
+  fs.writeFileSync(agentsFile, JSON.stringify({ agents: { codex: { kind: 'codex', command: process.execPath, args: [fake], enabled: true } } }));
+  const project = createProject(store, { name: 'Executor', repository: { url, baseBranch: 'main', integrationBranch: 'integration' } });
+  bindProject(store, project.projectId, { clone, worktrees: path.join(root, 'worktrees'), agentConfigFile: agentsFile });
+  git('-C', clone, 'config', `url.${bare}.insteadOf`, url);
+  budgetStore = new InstallationStore(path.join(root, 'budget-central'));
+  const centralId = crypto.randomUUID(); budgetStore.put('installation', 'self', { role: 'central', installationId: centralId });
+  store.put('connection', 'central', { installationId: centralId, registrationId: crypto.randomUUID() });
+  const server = new SharedBudgetProtocol(budgetStore, {}, { git: 64, jira: 60 }), client = new SharedBudgetProtocol(store, { online: true });
+  client.flush = () => {
+    for (const row of store.pending().filter((row) => row.message.type === 'budget.request')) {
+      budgetStore.receive(row.id, fingerprint(row.message), () => server.apply(row.message)); store.acknowledge(row.id);
+    }
+    for (const row of budgetStore.pending()) { try { client.apply(row.message); } catch (error) { error.budgetDiagnostic = { ...row.message.payload, senderMatches: row.message.sender.id === centralId, registrationMatches: row.message.registrationId === store.get('connection','central').registrationId }; throw error; } budgetStore.acknowledge(row.id); }
+  };
+  const withBudgets = async (operation) => { for (let attempt = 0; ; attempt++) try { return await operation(); } catch (error) { if (!error.sharedBudget || attempt > 5) throw error; await new Promise((resolve) => setTimeout(resolve, 10)); } };
+  const executor = new ProjectExecutor(store);
+  const task = { projectId: project.projectId, taskId: crypto.randomUUID(), source: { provider: 'local' }, input: { id: 'TASK-1', title: 'Implement' } };
+  assert.equal(executor.select(task, []), 'codex');
+  await withBudgets(() => executor.check(task));
+  const executionId = crypto.randomUUID(); let pid;
+  const running = executor.start(task, { executionId, agent: 'codex' }, (value) => { pid = value; });
+  for (let i = 0; i < 100 && !executor.runs.has(executionId); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  const context = executor.runs.get(executionId);
+  for (let i = 0; i < 100 && !fs.existsSync(path.join(context.wt, 'implemented.txt')); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  let pushes = 0;
+  const originalGit = context.c.git.git.bind(context.c.git);
+  context.c.git.git = (cwd, args, settings) => { const result = originalGit(cwd, args, settings); if (args[0] === 'push') pushes++; return result; };
+  const budget = store.get('provider-budget', context.c.gitBudget.key);
+  store.put('provider-budget', context.c.gitBudget.key, { ...budget, notBefore: 0 });
+  executor.checkpoint(executionId);
+  assert.match(git('--git-dir', bare, 'show', 'task/TASK-1:implemented.txt'), /agent-environments/, 'checkpoint commits and pushes uncommitted agent work');
+  executor.checkpoint(executionId);
+  assert.equal(pushes, 1, 'unchanged checkpoint causes no additional push');
+  let expiredOnce = false;
+  const allowed = context.c.gitGate.authorize.bind(context.c.gitGate);
+  context.c.gitGate.authorize = () => {
+    if (!expiredOnce && pushes === 1) { expiredOnce = true; const credit = store.get('budget-credit', context.c.gitBudget.key); store.put('budget-credit', context.c.gitBudget.key, { ...credit, expiresAt: 0, remaining: 0 }); }
+    return allowed();
+  };
+  fs.writeFileSync(path.join(root, 'release-agent'), 'continue');
+  updateProject(store, project.projectId, 1, { ...project.definition, repository: { ...project.definition.repository, integrationBranch: 'another-integration' } });
+  const outcome = await running;
+  assert.equal(expiredOnce, true, 'completion survived a credit expiring between merge and publication');
+  assert.equal(pushes, 2, 'only the changed checkpoint and final integration require pushes');
+  assert.ok(pid > 1); assert.equal(outcome.mergeProof.verified, true);
+  assert.equal(outcome.mergeProof.integrationBranch, 'integration');
+  assert.match(git('--git-dir', bare, 'show', 'integration:implemented.txt'), /agent-environments/);
+  assert.equal(git('--git-dir', bare, 'ls-tree', '-r', '--name-only', 'integration').includes('result.json'), false);
+  assert.equal(executor.configuration(project.projectId).config.integrationBranch, 'another-integration');
+  updateProject(store, project.projectId, 2, project.definition);
+  const currentBudget = store.get('provider-budget', context.c.gitBudget.key);
+  store.put('provider-budget', context.c.gitBudget.key, { ...currentBudget, notBefore: 0 });
+  const verified = await withBudgets(() => executor.verify(task));
+  assert.equal(verified.checks.completed, true);
+  assert.equal(verified.mergeProof.verified, true);
+  assert.equal(verified.mergeProof.integrationBranch, 'integration');
+  const permitNow = () => { const current = store.get('provider-budget', context.c.gitBudget.key); store.put('provider-budget', context.c.gitBudget.key, { ...current, notBefore: 0 }); };
+  const base = git('--git-dir', bare, 'rev-parse', 'integration');
+  git('--git-dir', bare, 'update-ref', 'refs/heads/task/UNSTARTED', base);
+  const untouched = { ...task, taskId: crypto.randomUUID(), integrationBase: base, input: { id: 'UNSTARTED', title: 'No execution yet' } };
+  permitNow(); const unstarted = await withBudgets(() => executor.verify(untouched));
+  assert.equal(unstarted.checks.completed, false, 'an untouched task branch at its base is not a task merge');
+  fs.writeFileSync(fake, `import fs from 'node:fs';fs.writeFileSync('.ardai/.orchestrator-run/result.json',JSON.stringify({status:'done',tests:[],questions:[]}));console.log(JSON.stringify({type:'turn.completed'}));`);
+  const empty = { ...task, taskId: crypto.randomUUID(), input: { id: 'TASK-EMPTY', title: 'Completed without code changes' } };
+  permitNow(); await withBudgets(() => executor.check(empty));
+  const emptyResult = await executor.start(empty, { executionId: crypto.randomUUID(), agent: 'codex' }, () => {});
+  assert.equal(emptyResult.mergeProof.verified, true);
+  assert.match(git('--git-dir', bare, 'log', '-1', '--format=%s', 'task/TASK-EMPTY'), /^ardai: Abschluss task\/TASK-EMPTY/);
+  const never = { ...task, taskId: crypto.randomUUID(), input: { id: 'NEVER-STARTED', title: 'Hand off before agent launch' } };
+  const prepared = { executionId: crypto.randomUUID(), projectId: project.projectId, taskId: never.taskId, agent: 'codex', origin: 'central', state: 'handoff_pending', revision: 1 };
+  store.put('execution', prepared.executionId, prepared);
+  permitNow(); const saved = await withBudgets(() => executor.retryPublication(never, prepared));
+  assert.ok(saved.publishedCommit); assert.ok(saved.integrationBase);
+  assert.equal(store.get('execution', prepared.executionId).worktree, path.join(root, 'worktrees', 'codex'));
+  permitNow(); const savedCheck = await withBudgets(() => executor.verify({ ...never, integrationBase: saved.integrationBase }));
+  assert.equal(savedCheck.checks.completed, false, 'a safely published unstarted handoff does not count as completion');
+
+});
