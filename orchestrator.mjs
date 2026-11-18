@@ -52,7 +52,7 @@ import { LOCKABLE, exportBundle, checkBundle, mergeBundle, releaseTasks, sameRep
 import { instancesFile, peerTokensFile, selfId, readInstances, commitInstances, withInstance, withoutInstance, setPeerToken, peerToken, describeInstances } from './lib/instances.mjs';
 import { followClaim, followFail, FOLLOW_POLL_MS } from './lib/pull-follow.mjs';
 import { probeInstance } from './lib/instance-probe.mjs';
-import { detach as detachStart, down as detachDown, waitForUrls, DETACHABLE } from './lib/detach.mjs';
+import { detach as detachStart, down as detachDown, waitForUrls, claimPid, ownDetachedLog, DETACHABLE } from './lib/detach.mjs';
 import { buildInstancesHtml } from './lib/instances-ui.mjs';
 import { callRemote, remoteToken } from './lib/state-transfer.mjs';
 
@@ -100,6 +100,7 @@ try { project = loadProject({ init: cmd === 'init' }); }
 catch (err) { console.error(err.message); process.exit(1); }
 const reloadContext = await receiveReload();
 const { repoRoot, config, runtimeDir, stateFile, reportFile, hintsFile, resultsDir, lockFile, inboxFile, logDir } = project;
+if (reloadContext?.detached && DETACHABLE.includes(cmd)) claimPid(runtimeDir, cmd);
 if (cmd === 'down') {
   const stopped = detachDown({ runtimeDir });
   console.log(stopped.length ? `Beendet: ${stopped.map((s) => `${s.cmd} (PID ${s.pid})`).join(', ')}` : 'Kein abgekoppelter ardai-Prozess gefunden.');
@@ -1651,10 +1652,12 @@ function uiHtml(token, fragmentOnly) {
 
 function prepareUiReload(context = {}) {
   fs.mkdirSync(runtimeDir, { recursive: true });
+  // Abgekoppelt gestartet (--detach): die Ausgabe des Nachfolgers gehört weiter in <cmd>.log, nicht in reload.log.
+  const detachedLog = DETACHABLE.includes(cmd) ? ownDetachedLog(runtimeDir, cmd) : null;
   return prepareReload({
     script: fileURLToPath(import.meta.url), args: [cmd, ...args.filter((arg) => arg !== '--open'), ...(cmd === 'serve' ? ['--no-open'] : [])],
-    cwd: process.cwd(), logFile: path.join(runtimeDir, 'reload.log'),
-    context: { ...context, port: uiPort, configuredPort: uiEnvironment(config.ui).port },
+    cwd: process.cwd(), logFile: detachedLog || path.join(runtimeDir, 'reload.log'),
+    context: { ...context, detached: Boolean(detachedLog), port: uiPort, configuredPort: uiEnvironment(config.ui).port },
     onError: (err) => { reloadRequested = false; log(t('reload.failed'), err.message); },
   });
 }
