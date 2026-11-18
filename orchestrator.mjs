@@ -578,9 +578,11 @@ const usedTokens = (task) => taskUsage(logDir, task.id, config.agents)?.total ||
 function ensureBudget(task) {
   const opts = budgetOptions();
   if (!opts.enabled || task.budget) return;
-  const { estimate, samples } = estimateTokens(state.tasks, (x) => x.tokensUsed ?? usedTokens(x), task.size, opts);
+  const { estimate, samples, source } = estimateTokens(state.tasks, (x) => x.tokensUsed ?? usedTokens(x), task.size, opts);
   task.budget = budgetFor(estimate, samples, opts);
-  addNote(task, estimate
+  addNote(task, estimate && source === 'default'
+    ? `Token-Budget: Schätzung ${fmtTokens(task.budget.estimate)} (Standardwert ${fmtTokens(estimate)} Größe ${task.size || '-'} × ${opts.estimateFactor}, nur ${samples} von ${opts.minSamples} nötigen Vergleichsaufgaben), harte Grenze ${fmtTokens(task.budget.hardLimit)}`
+    : estimate
     ? `Token-Budget: Schätzung ${fmtTokens(task.budget.estimate)} (Mittel ${fmtTokens(estimate)} × ${opts.estimateFactor} von ${samples} Aufgaben Größe ${task.size || '-'}), harte Grenze ${fmtTokens(task.budget.hardLimit)}`
     : `Token-Budget: keine Grenze (nur ${samples} fertige Aufgaben Größe ${task.size || '-'}, mindestens ${opts.minSamples} nötig)`);
 }

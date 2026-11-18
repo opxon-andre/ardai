@@ -319,7 +319,11 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `budget` | Objekt (siehe Kindfelder) | Token-Budget je Aufgabe: Schätzung aus dem gleitenden Durchschnitt der letzten fertigen Aufgaben gleicher Größe, harte Grenze und Prüfung vor jeder Verlängerung. |
 | `budget.enabled` | `true` | Schaltet das Token-Budget mit false ab. |
 | `budget.window` | `8` | Anzahl der zuletzt fertigen Aufgaben gleicher Größe für den Durchschnitt. |
-| `budget.minSamples` | `3` | Mindestanzahl fertiger Aufgaben dieser Größe; darunter läuft die Aufgabe ohne Grenze, während der Durchschnitt kalibriert. |
+| `budget.minSamples` | `3` | Mindestanzahl fertiger Aufgaben dieser Größe; darunter gilt der Rückfallwert aus `budget.defaults`. |
+| `budget.defaults` | Objekt (siehe Unterfelder) | Rückfall-Mittelwert je Größe (Tokens inkl. Cache), wenn weniger als `minSamples` Vergleichsaufgaben vorliegen. Danach gelten die üblichen Faktoren. `0` oder `null` für eine Größe = keine Grenze. |
+| `budget.defaults.S` | `2000000` | Rückfall-Mittelwert für kleine Aufgaben. |
+| `budget.defaults.M` | `4000000` | Rückfall-Mittelwert für mittlere Aufgaben. |
+| `budget.defaults.L` | `8000000` | Rückfall-Mittelwert für große Aufgaben. |
 | `budget.estimateFactor` | `1.5` | Hebt die Erstschätzung an (Durchschnitt × Faktor). |
 | `budget.rebaseFactor` | `0.5` | Zusatzbudget nach Entscheidung des Menschen, als Vielfaches der Schätzung. |
 | `budget.hardFactor` | `2` | Harte Grenze als Vielfaches der Schätzung; beim Erreichen wird der Agent beendet und der Stand geprüft. |

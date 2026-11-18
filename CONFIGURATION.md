@@ -237,7 +237,7 @@ im Repo-Root enthält die bisherigen Projekteinstellungen.
 | `tickSeconds`, `reimportMinutes` | Scheduler-Intervall und erneuter Aufgabenimport |
 | `autoStartRunner` | Boolean, Default `false`: `retry`/`answer` starten ohne laufenden Runner nur bei `true` einen Hintergrund-Runner für den gesamten State. `--start` erlaubt den Start pro Aufruf. `run`/`work` sind selbst ausdrückliche Startbefehle |
 | `maxRunMinutes`, `maxAttempts`, `fallbackBackoffMinutes` | Laufzeitlimit, Versuche und Rückfallpause |
-| `budget` | Token-Budget je Aufgabe (`enabled`, `window`, `minSamples`, `estimateFactor`, `hardFactor`, `graceFactor`, `rebaseFactor`, `reviewerModel`): Schätzung = gleitender Durchschnitt der letzten fertigen Aufgaben gleicher Größe × `estimateFactor` (1,5), harte Grenze bei `hardFactor` (200 % der Schätzung), danach Prüfung; nur bei eindeutigem Abschlusssignal gilt bis `graceFactor` (250 %), entschieden vom jeweils anderen Agenten (Codex↔Claude), sonst entscheidet ein Mensch |
+| `budget` | Token-Budget je Aufgabe (`enabled`, `window`, `minSamples`, `defaults`, `estimateFactor`, `hardFactor`, `graceFactor`, `rebaseFactor`, `reviewerModel`): Schätzung = gleitender Durchschnitt der letzten fertigen Aufgaben gleicher Größe × `estimateFactor` (1,5), harte Grenze bei `hardFactor` (200 % der Schätzung), danach Prüfung; nur bei eindeutigem Abschlusssignal gilt bis `graceFactor` (250 %), entschieden vom jeweils anderen Agenten (Codex↔Claude), sonst entscheidet ein Mensch |
 | `quotaThresholdPercent` | Grenze für die Kontingent-Sperre |
 | `phaseTests.skipEpics`, `phaseTestComposeProject` | Phasentest-Ausnahmen und Compose-Projektname |
 | `codeGraph.python` | Python-Executable für das optionale Graph-MCP |

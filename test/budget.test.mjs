@@ -13,14 +13,14 @@ test('estimate is the moving average of the latest finished tasks of the same si
     done('D', 'L', 6000, '2026-01-04T00:00:00Z'),
     done('S1', 'S', 10, '2026-01-05T00:00:00Z'),
   ];
-  assert.deepEqual(estimateTokens(tasks, usageOf, 'L', { window: 8, minSamples: 3 }), { estimate: 3000, samples: 4 });
+  assert.deepEqual(estimateTokens(tasks, usageOf, 'L', { window: 8, minSamples: 3 }), { estimate: 3000, samples: 4, source: 'samples' });
   // window of 3 drops the oldest task
-  assert.deepEqual(estimateTokens(tasks, usageOf, 'L', { window: 3, minSamples: 3 }), { estimate: 3667, samples: 3 });
+  assert.deepEqual(estimateTokens(tasks, usageOf, 'L', { window: 3, minSamples: 3 }), { estimate: 3667, samples: 3, source: 'samples' });
 });
 
 test('no estimate (and therefore no limit) below the minimum number of samples', () => {
   const tasks = [done('A', 'M', 100, '2026-01-01T00:00:00Z'), done('B', 'M', 200, '2026-01-02T00:00:00Z')];
-  assert.deepEqual(estimateTokens(tasks, usageOf, 'M', { minSamples: 3 }), { estimate: null, samples: 2 });
+  assert.deepEqual(estimateTokens(tasks, usageOf, 'M', { minSamples: 3, defaults: {} }), { estimate: null, samples: 2 });
   const budget = budgetFor(null, 2);
   assert.equal(budgetState(budget, 1e12), 'ok');
 });
@@ -33,7 +33,7 @@ test('unfinished tasks and tasks without usage do not count', () => {
     done('B', 'L', 3000, '2026-01-03T00:00:00Z'),
     done('C', 'L', 2000, '2026-01-04T00:00:00Z'),
   ];
-  assert.deepEqual(estimateTokens(tasks, usageOf, 'L'), { estimate: 2000, samples: 3 });
+  assert.deepEqual(estimateTokens(tasks, usageOf, 'L'), { estimate: 2000, samples: 3, source: 'samples' });
 });
 
 test('estimate is raised by 1.5, hard limit is twice the raised estimate, grace slightly above', () => {
@@ -78,4 +78,15 @@ test('review prompt carries the numbers and the remaining allowance', () => {
   assert.match(text, /50 % der Schätzung/);
   assert.match(text, /T-2/);
   assert.match(text, /"finishable"/);
+});
+
+test('ohne genug Vergleichsaufgaben gilt der Standardwert der Größe, ungültige Werte bedeuten keine Grenze', () => {
+  const none = [];
+  const usageOf = () => 0;
+  assert.deepEqual(estimateTokens(none, usageOf, 'S'), { estimate: 2_000_000, samples: 0, source: 'default' });
+  assert.deepEqual(estimateTokens(none, usageOf, 'L', { defaults: { L: 123456 } }), { estimate: 123456, samples: 0, source: 'default' });
+  for (const defaults of [{ M: 0 }, { M: null }, { M: 'x' }, {}]) assert.deepEqual(estimateTokens(none, usageOf, 'M', { defaults }), { estimate: null, samples: 0 });
+  const b = budgetFor(2_000_000, 0);
+  assert.equal(b.estimate, 3_000_000);
+  assert.equal(b.hardLimit, 6_000_000);
 });

@@ -317,7 +317,11 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `budget` | object (see child fields) | Token budget per task: an estimate from the moving average of recent finished tasks of the same size, a hard limit, and a review before any extension. |
 | `budget.enabled` | `true` | Turns the token budget off with false. |
 | `budget.window` | `8` | Number of the most recent finished tasks of the same size used for the average. |
-| `budget.minSamples` | `3` | Minimum finished tasks of that size; below it the task runs without a limit while the average calibrates. |
+| `budget.minSamples` | `3` | Minimum finished tasks of that size; below it the fallback from `budget.defaults` applies. |
+| `budget.defaults` | object (see child fields) | Fallback mean per size (tokens incl. cache) used while fewer than `minSamples` comparable tasks exist; the usual factors apply on top. `0` or `null` for a size = no limit. |
+| `budget.defaults.S` | `2000000` | Fallback mean for small tasks. |
+| `budget.defaults.M` | `4000000` | Fallback mean for medium tasks. |
+| `budget.defaults.L` | `8000000` | Fallback mean for large tasks. |
 | `budget.estimateFactor` | `1.5` | Raises the first estimate (moving average × factor). |
 | `budget.rebaseFactor` | `0.5` | Extra budget after a human decision, as a multiple of the estimate. |
 | `budget.hardFactor` | `2` | Hard limit as a multiple of the estimate; reaching it stops the agent and starts the review. |

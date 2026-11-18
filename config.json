@@ -45,6 +45,7 @@
     "enabled": true,
     "window": 8,
     "minSamples": 3,
+    "defaults": { "S": 2000000, "M": 4000000, "L": 8000000 },
     "estimateFactor": 1.5,
     "hardFactor": 2,
     "graceFactor": 2.5,
