@@ -627,8 +627,8 @@ function ensureBudget(task) {
   if (!opts.enabled || task.budget?.estimate) return; // ein früheres "keine Grenze" wird beim nächsten Start neu bewertet
   const { estimate, samples, source } = estimateTokens(state.tasks, (x) => x.tokensUsed ?? usedTokens(x), task.size, opts);
   task.budget = budgetFor(estimate, samples, opts);
-  addNote(task, estimate && source === 'default'
-    ? `Token-Budget: Schätzung ${fmtTokens(task.budget.estimate)} (Standardwert ${fmtTokens(estimate)} Größe ${task.size || '-'} × ${opts.estimateFactor}, nur ${samples} von ${opts.minSamples} nötigen Vergleichsaufgaben), harte Grenze ${fmtTokens(task.budget.hardLimit)}`
+  addNote(task, estimate && (source === 'limit' || source === 'capped')
+    ? `Token-Budget: feste Grenze Größe ${task.size || '-'} (${source === 'limit' ? `nur ${samples} von ${opts.minSamples} nötigen Vergleichsaufgaben` : 'deckelt die Historie'}), harte Grenze ${fmtTokens(task.budget.hardLimit)}`
     : estimate
     ? `Token-Budget: Schätzung ${fmtTokens(task.budget.estimate)} (Mittel ${fmtTokens(estimate)} × ${opts.estimateFactor} von ${samples} Aufgaben Größe ${task.size || '-'}), harte Grenze ${fmtTokens(task.budget.hardLimit)}`
     : `Token-Budget: keine Grenze (nur ${samples} fertige Aufgaben Größe ${task.size || '-'}, mindestens ${opts.minSamples} nötig)`);

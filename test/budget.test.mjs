@@ -20,7 +20,7 @@ test('estimate is the moving average of the latest finished tasks of the same si
 
 test('no estimate (and therefore no limit) below the minimum number of samples', () => {
   const tasks = [done('A', 'M', 100, '2026-01-01T00:00:00Z'), done('B', 'M', 200, '2026-01-02T00:00:00Z')];
-  assert.deepEqual(estimateTokens(tasks, usageOf, 'M', { minSamples: 3, defaults: {} }), { estimate: null, samples: 2 });
+  assert.deepEqual(estimateTokens(tasks, usageOf, 'M', { minSamples: 3, limits: {} }), { estimate: null, samples: 2 });
   const budget = budgetFor(null, 2);
   assert.equal(budgetState(budget, 1e12), 'ok');
 });
@@ -80,13 +80,24 @@ test('review prompt carries the numbers and the remaining allowance', () => {
   assert.match(text, /"finishable"/);
 });
 
-test('ohne genug Vergleichsaufgaben gilt der Standardwert der Größe, ungültige Werte bedeuten keine Grenze', () => {
+test('feste Grenze je Größe: gilt ohne Historie, deckelt die Historie, 0/null/ungültig = keine Grenze', () => {
   const none = [];
   const usageOf = () => 0;
-  assert.deepEqual(estimateTokens(none, usageOf, 'S'), { estimate: 2_000_000, samples: 0, source: 'default' });
-  assert.deepEqual(estimateTokens(none, usageOf, 'L', { defaults: { L: 123456 } }), { estimate: 123456, samples: 0, source: 'default' });
-  for (const defaults of [{ M: 0 }, { M: null }, { M: 'x' }, {}]) assert.deepEqual(estimateTokens(none, usageOf, 'M', { defaults }), { estimate: null, samples: 0 });
-  const b = budgetFor(2_000_000, 0);
-  assert.equal(b.estimate, 3_000_000);
-  assert.equal(b.hardLimit, 6_000_000);
+  const hard = (size, options) => { const r = estimateTokens(none, usageOf, size, options); return { source: r.source, hardLimit: Math.round(budgetFor(r.estimate, r.samples).hardLimit / 100) * 100 }; }; // Rundungsrest von wenigen Tokens ignorieren
+  assert.deepEqual(hard('S'), { source: 'limit', hardLimit: 1_200_000 });
+  assert.deepEqual(hard('M'), { source: 'limit', hardLimit: 3_000_000 });
+  assert.deepEqual(hard('L'), { source: 'limit', hardLimit: 5_000_000 });
+  assert.deepEqual(hard('L', { limits: { L: 123456 } }), { source: 'limit', hardLimit: 123500 });
+  for (const limits of [{ M: 0 }, { M: null }, { M: 'x' }, {}]) assert.deepEqual(estimateTokens(none, usageOf, 'M', { limits }), { estimate: null, samples: 0 });
+  // Historie über der festen Grenze wird gedeckelt, darunter bleibt die Historie maßgeblich.
+  const done = (tokens) => ({ status: 'done', size: 'L', doneAt: '2026-01-01', tokens });
+  const big = [done(4_000_000), done(4_000_000), done(4_000_000)];
+  const small = [done(300_000), done(300_000), done(300_000)];
+  const use = (t) => t.tokens;
+  const capped = estimateTokens(big, use, 'L');
+  assert.equal(capped.source, 'capped');
+  assert.ok(Math.abs(budgetFor(capped.estimate, 3).hardLimit - 5_000_000) < 10);
+  const hist = estimateTokens(small, use, 'L');
+  assert.equal(hist.source, 'samples');
+  assert.equal(budgetFor(hist.estimate, 3).hardLimit, 900_000);
 });
