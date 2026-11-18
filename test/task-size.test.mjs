@@ -22,3 +22,12 @@ test('Jira Size maps to the scheduler size and ignores unmappable values', () =>
   for (const [v, e] of [['S', 'S'], ['xs', 'S'], [{ value: 'M' }, 'M'], ['Medium', 'M'], ['L', 'L'], ['XL', 'L'], [{ name: 'Large' }, 'L'], ['Groß', 'L']]) assert.equal(schedulerSizeFromJira(v), e);
   for (const v of [null, '', '5', 3, 'foo']) assert.equal(schedulerSizeFromJira(v), null);
 });
+
+test('Task prompt lists shared areas separately from the work area', async () => {
+  const { taskPrompt } = await import('../lib/prompts.mjs');
+  const task = { id: 'T-1', title: 'x', branch: 'task/T-1', domain: ['src/a/'], acceptanceCriteria: [] };
+  const withShared = taskPrompt({ task, agent: 'codex', otherTasks: [], answers: [], softDomains: ['docs/', 'tests/'] });
+  assert.match(withShared, /Gemeinsame Bereiche[^\n]*:\n- docs\/\n- tests\//);
+  assert.ok(withShared.indexOf('Dein Arbeitsbereich') < withShared.indexOf('Gemeinsame Bereiche'));
+  assert.doesNotMatch(taskPrompt({ task, agent: 'codex', otherTasks: [], answers: [] }), /Gemeinsame Bereiche/);
+});

@@ -320,7 +320,7 @@ async function startTask(agent, task) {
   const secretsProvided = isPhaseTest && provideLocalSecrets(wt);
   const prompt = resume
     ? resumePrompt(task, protocolAddendum(repoRoot, brand, config.protocolAddendum), brand.cli, answers)
-    : taskPrompt({ phaseTestBudgetMinutes: config.phaseTests?.maxRunMinutes || null, task, agent, otherTasks: running(), takeover, answers, contextDocs: config.contextDocs || [], cli: brand.cli, jiraCloudId: config.source?.cloudId || '', jiraManaged: Boolean(jiraRest()), priorResults, secretsProvided, localSecrets: config.phaseTestLocalSecrets, composeProject: config.phaseTestComposeProject, protocolAddendum: protocolAddendum(repoRoot, brand, config.protocolAddendum) });
+    : taskPrompt({ softDomains: softDomains(), phaseTestBudgetMinutes: config.phaseTests?.maxRunMinutes || null, task, agent, otherTasks: running(), takeover, answers, contextDocs: config.contextDocs || [], cli: brand.cli, jiraCloudId: config.source?.cloudId || '', jiraManaged: Boolean(jiraRest()), priorResults, secretsProvided, localSecrets: config.phaseTestLocalSecrets, composeProject: config.phaseTestComposeProject, protocolAddendum: protocolAddendum(repoRoot, brand, config.protocolAddendum) });
 
   // Kleine Aufgaben laufen mit einem schnelleren Modell bzw. weniger Reasoning (config: agents.<name>.bySize)
   const sizeArgs = config.agents[agent].bySize?.[task.size]?.args || [];
