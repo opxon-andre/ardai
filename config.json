@@ -72,7 +72,9 @@
   "reimportMinutes": 30,
   "phaseTests": {
     "enabled": true,
-    "skipEpics": []
+    "skipEpics": [],
+    "slotPorts": [20443, 21443, 22443],
+    "stackDataRoot": ""
   },
   "phaseTestLocalSecrets": null,
   "phaseTestComposeProject": "ardai-phasetest-{project}",

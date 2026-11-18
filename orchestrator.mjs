@@ -21,6 +21,7 @@ import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/jira-import.mjs';
 import { createTriage, duplicatesOf } from './lib/triage.mjs';
+import { readStacks, slotOccupancy, slotAvailableFor, dataRootFrom, DEFAULT_SLOT_PORTS } from './lib/phasetest-slots.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
 import { EMBED_SCRIPT, embedOptions, parseEmbedSummary, describeEmbedSummary, needsEmbedding, externalRefreshRunning } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
@@ -190,7 +191,7 @@ function reportData() {
   const overage = Object.fromEntries(Object.keys(config.agents).map((n) => [n, agentCfgFor(n).allowOverage]));
   const registered = projectList();
   const currentProject = registered.find((p) => p.id === project.projectId) || { id: project.projectId, name: path.basename(repoRoot), root: repoRoot };
-  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), overage, weeklyLimits: state.weeklyLimit || {} };
+  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), phaseSlots: phaseSlots(), overage, weeklyLimits: state.weeklyLimit || {} };
 }
 
 function renderLiveReport() {
@@ -279,8 +280,29 @@ function block(name, untilMs, reason) {
 
 // ---------------------------------------------------------------- Auswahl
 
+// Phasentest-Slots (lokale Kante, feste Ports): Belegung aus den Zustandsdateien von phasetest_stack.py. Sind alle Slots von
+// anderen Epics belegt, wartet ein Phasentest auf einen freien Slot, statt zu scheitern. Ohne Datenwurzel/Slots: keine Wirkung.
+function phaseSlots() {
+  const cfg = config.phaseTests || {};
+  const ports = Array.isArray(cfg.slotPorts) ? cfg.slotPorts.map(Number).filter(Number.isFinite) : DEFAULT_SLOT_PORTS;
+  const root = dataRootFrom(cfg);
+  if (!ports.length || !root) return { configured: false, slots: [] };
+  return { configured: true, slots: slotOccupancy(readStacks(root), ports, { tasks: state.tasks, etaMinutesPerTest: cfg.maxRunMinutes || 60 }) };
+}
+const slotWaitLogged = new Map();
+function phaseTestSlotFree(task) {
+  if (task.type !== 'phase-test') return true;
+  const { slots } = phaseSlots();
+  if (slotAvailableFor(task.epic, slots)) return true;
+  if (Date.now() - (slotWaitLogged.get(task.epic) || 0) > 10 * 60_000) {
+    slotWaitLogged.set(task.epic, Date.now());
+    log(`${task.id}: wartet auf einen freien Phasentest-Slot (belegt: ${slots.map((s) => s.epic).filter(Boolean).join(', ')}).`);
+  }
+  return false;
+}
+
 function selectTask(agent) {
-  return selectPlannedTask(agent, state.tasks, Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])), { inScope, isAvailable, busyAgents: new Set(activeRuns.keys()), stealWhenBusy: config.scheduling?.stealWhenBusy !== false, softDomains: config.scheduling?.softDomains || [], phaseTestsLockDomains: config.scheduling?.phaseTestsLockDomains !== false });
+  return selectPlannedTask(agent, state.tasks, Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])), { inScope, isAvailable, busyAgents: new Set(activeRuns.keys()), stealWhenBusy: config.scheduling?.stealWhenBusy !== false, softDomains: config.scheduling?.softDomains || [], phaseTestsLockDomains: config.scheduling?.phaseTestsLockDomains !== false, canStart: phaseTestSlotFree });
 }
 
 // ---------------------------------------------------------------- Ausführung

@@ -346,6 +346,8 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `phaseTests` | object (see child fields) | Bundled epic test planning. |
 | `phaseTests.enabled` | `true` | Plan phase-test tasks automatically. They need Docker; the container sets `ARDAI_PHASE_TESTS=off` unless `compose.docker.yaml` is enabled. The environment variable `ARDAI_PHASE_TESTS` (`on`/`off`) overrides this field. |
 | `phaseTests.skipEpics` | `[]` | Epic IDs excluded from automatic phase-test planning. |
+| `phaseTests.slotPorts` | `[20443,21443,22443]` | Ports of the phase-test slots on the local edge. The UI shows which slot is taken by which epic (since when, expected until when, estimated) from the `stack.json` files of `phasetest_stack.py`. If all slots are taken by other epics, a phase test waits for a free one instead of failing. Without a data root or with `[]` there is neither display nor waiting. |
+| `phaseTests.stackDataRoot` | `""` | Data root of the phase-test stacks (`<root>/<epic>/stack.json`); empty uses the environment variable `SW_PHASETEST_DATA_ROOT`. |
 | `phaseTestLocalSecrets` | `null` | Null disables provisioning; otherwise an ignored repo-relative directory, copied only for phase tests and removed afterwards. |
 | `phaseTestComposeProject` | `"ardai-phasetest-{project}"` | Separate Docker Compose project name passed in phase-test instructions; `{project}` expands to the repository ID. |
 | `contextDocs` | `[]` | Array of {path, note?} project-context references included in task prompts. |
