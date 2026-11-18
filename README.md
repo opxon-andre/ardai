@@ -664,7 +664,7 @@ first). Per task the more advanced side wins; with equal progress but a differen
 conflict is reported. If the branch of an interrupted task is missing here, the import aborts (the source must push
 it first). Transferred open tasks show as `handed-over` at the source and are no longer started there; `--keep` makes
 a plain copy. Addresses of other instances may use `http://` (local network); the token then travels in clear text, so provide https yourself for public connections. Drafts are copied, not locked. Moving back works the same in the opposite direction. The MCP server also
-offers `ardai_state_export`, `ardai_state_import` and `ardai_state_release`. `ardai_work` hands existing Jira tickets (keys or JQL) to the agents, like `ardai work` (with `confirm=true`).
+offers `ardai_state_export`, `ardai_state_import` and `ardai_state_release`. `ardai_task_start` starts a task now (`withDeps` also prioritizes open prerequisites), like `ardai start <ID> [--with-deps]` and the Start button in the UI. `ardai_work` hands existing Jira tickets (keys or JQL) to the agents, like `ardai work` (with `confirm=true`).
 
 **UI and instance list.** The "Instances" page (`/instances`) lists all known ardai instances. The list is stored as
 `ardai.instances.json` (ID, name, address) in the Git remote and is therefore the same on every device. "Add" and

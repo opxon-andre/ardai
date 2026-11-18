@@ -20,6 +20,7 @@ import { runSourceAction, killTree, isAlive } from './lib/sources.mjs';
 import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest, applyDomainRules } from './lib/jira-import.mjs';
+import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
 import { EMBED_SCRIPT, embedOptions } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
@@ -290,6 +291,7 @@ let wake = () => {};
 
 async function startTask(agent, task) {
   delete task.resumeOnImport;
+  delete task.startBoost;
   const wt = git.ensureWorktree(agent);
   const gitStarted = performance.now();
   log(`${task.id}: Git-Vorbereitung für ${agent} (inkl. Fetch) …`);
@@ -976,6 +978,7 @@ ${formatReport(report)}`;
     q.acknowledgedAt = nowIso();
     return t('ack.done', { id: q.id });
   }
+  if (cmd === 'start') return startCommand(args);
   if (cmd === 'retry') {
     const task = taskById(args[0]);
     if (!task) throw new Error(t('clean.unknown', { task: args[0] }));
@@ -1082,7 +1085,56 @@ function createFollowUp(task, q, domainEdits = []) {
   return followUp;
 }
 
+// "Start" je Aufgabe: sofort starten oder an die Spitze der Warteschlange setzen (mit --with-deps samt offener Vorbedingungen).
+function startContext() {
+  const now = Date.now();
+  return {
+    questions: state.questions, softDomains: config.scheduling?.softDomains || [], cli: brand.cli,
+    agents: Object.fromEntries(Object.keys(config.agents).map((name) => {
+      const a = state.agents[name] || {};
+      const blocked = a.blockedUntil && new Date(a.blockedUntil).getTime() > now ? a.blockedUntil : null;
+      return [name, { enabled: agentEnabled(config.agents, state, name), available: isAvailable(name), blockedUntil: blocked, busy: activeRuns.has(name) || Boolean(a.runningTask) }];
+    })),
+  };
+}
+
+function prepareStart(args) {
+  const task = taskById(args[0]);
+  if (!task) throw new Error(t('clean.unknown', { task: args[0] }));
+  const withDeps = args.includes('--with-deps');
+  const plan = planStart(task, state.tasks, startContext());
+  if (!plan.ok) throw new Error(plan.reasons.join('\n'));
+  if (plan.needsDecision && !withDeps) {
+    throw new Error(`${task.id} hat offene Vorbedingungen:
+${formatTree(plan.tree)}
+"${brand.cli} start ${task.id} --with-deps" priorisiert sie in Abhängigkeitsreihenfolge mit; ohne --with-deps bleibt die Reihenfolge unverändert.${plan.blockedDeps.length ? `
+Blockiert (zuerst klären, sonst bleibt die Priorisierung wirkungslos): ${plan.blockedDeps.join(', ')}` : ''}`);
+  }
+  return { task, plan, withDeps };
+}
+
+function startCommand(args) {
+  const { task, plan, withDeps } = prepareStart(args);
+  const order = withDeps ? [...plan.openDeps, task.id] : [task.id];
+  state.startSeq = (state.startSeq || 0) + 1;
+  const boosts = startBoosts(order, state.startSeq);
+  for (const id of order) {
+    const x = taskById(id);
+    if (!x) continue;
+    x.startBoost = boosts[id];
+    scope?.add(id);
+  }
+  addNote(task, withDeps && plan.openDeps.length ? `Start angefordert, mit Vorbedingungen: ${plan.openDeps.join(', ')}` : 'Start angefordert, an die Spitze der Warteschlange gesetzt');
+  wake();
+  const obstacles = startObstacles(task, state.tasks, startContext());
+  const tail = plan.blockedDeps?.length ? `
+Blockiert (zuerst klären): ${plan.blockedDeps.join(', ')}` : '';
+  if (!obstacles.length) return `${task.id}: wird sofort gestartet${withDeps && plan.openDeps.length ? ` (zuerst ${plan.openDeps.join(', ')})` : ''}.${tail}`;
+  return `${task.id}: wird als Nächste gestartet, sobald möglich.\n- ${obstacles.join('\n- ')}${tail}`;
+}
+
 async function sendOrApply(cmd, args) {
+  if (cmd === 'start') { reloadState(); prepareStart(args); } // verständliche Hinweise, bevor der Befehl in die Warteschlange geht
   if (runnerAlive()) {
     fs.appendFileSync(inboxFile, JSON.stringify({ cmd, args }) + '\n');
     return cmd === 'stop' ? t('stop.requested', { tasks: args[0] || '*' }) : t('ui.accepted', { action: cmd });
@@ -1831,7 +1883,7 @@ Gegenstelle gesperrt: ${result.remoteReleased.join(', ')}` : ''}`;
         if (action === 'clean' && body.confirm !== 'CLEAN') throw new Error('Bestätigung fehlt.');
         return sendOrApply('bulk', [action, body.tasks]);
       }
-      const args = action === 'answer'  ? [body.id, body.text] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
+      const args = action === 'answer'  ? [body.id, body.text] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : action === 'start' ? [body.task, ...(body.withDeps ? ['--with-deps'] : [])] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
       if (action === 'usage-reset' && !Object.values(config.agents).some((a) => a.kind === body.family)) throw new Error('Unbekannte Agentenfamilie.');
       if (action === 'agent-enabled' && (!Object.hasOwn(config.agents, body.agent) || typeof body.enabled !== 'boolean')) throw new Error('Ungültiger Agent oder Schalterzustand.');
       if (action === 'archive' && (!Array.isArray(args) || !args.length || args.some((id) => typeof id !== 'string' || !id.trim()))) throw new Error('Mindestens eine Aufgaben-ID angeben.');
@@ -2455,7 +2507,7 @@ function cmdInstallCli([dir], brand = DEFAULT_BRAND) {
   console.log(`${brand.cli} installiert in ${target}${onPath ? '' : ' – ACHTUNG: Verzeichnis liegt nicht im PATH'}`);
 }
 
-const commands = { 'merge-main': cmdMergeMain, draft: async (a) => console.log(await runDraft(a, { wait: true })), 'agent-enabled': async (a) => console.log(await sendOrApply('agent-enabled', a)), 'install-cli': cmdInstallCli, log: cmdLog, run: cmdRun, work: cmdWork, import: cmdImport, status: cmdStatus, patch: async (a) => console.log(await sendOrApply('patch', a)), answer: async (a) => console.log(await sendOrApply('answer', a)), retry: async (a) => console.log(await sendOrApply('retry', a)), stop: cmdStop, clean: cmdClean, hints: cmdHints, transfer: cmdTransfer, sync: cmdSync, ack: async (a) => console.log(await sendOrApply('ack', a)), serve: cmdServe, archive: async (a) => console.log(await sendOrApply('archive', a)), unarchive: async (a) => console.log(await sendOrApply('unarchive', a)), overage: async (a) => console.log(await sendOrApply('overage', a)), init: async () => console.log(await sendOrApply('init', [])), report: async () => console.log(await sendOrApply('report', [])) };
+const commands = { 'merge-main': cmdMergeMain, draft: async (a) => console.log(await runDraft(a, { wait: true })), 'agent-enabled': async (a) => console.log(await sendOrApply('agent-enabled', a)), 'install-cli': cmdInstallCli, log: cmdLog, run: cmdRun, work: cmdWork, import: cmdImport, status: cmdStatus, patch: async (a) => console.log(await sendOrApply('patch', a)), answer: async (a) => console.log(await sendOrApply('answer', a)), retry: async (a) => console.log(await sendOrApply('retry', a)), start: async (a) => console.log(await sendOrApply('start', a)), stop: cmdStop, clean: cmdClean, hints: cmdHints, transfer: cmdTransfer, sync: cmdSync, ack: async (a) => console.log(await sendOrApply('ack', a)), serve: cmdServe, archive: async (a) => console.log(await sendOrApply('archive', a)), unarchive: async (a) => console.log(await sendOrApply('unarchive', a)), overage: async (a) => console.log(await sendOrApply('overage', a)), init: async () => console.log(await sendOrApply('init', [])), report: async () => console.log(await sendOrApply('report', [])) };
 function printHelp(brand = DEFAULT_BRAND) {
   console.log([
     `${brand.name} – Orchestrator für Claude + Codex`,
@@ -2479,6 +2531,7 @@ function printHelp(brand = DEFAULT_BRAND) {
     `  ${brand.cli} transfer pull|push <URL> [--token-file F] [--yes] [--keep]  Aufgaben und Entwürfe zwischen zwei ardai-Instanzen verschieben (ohne --yes nur Vorschau)`,
     `  ${brand.cli} sync                        vorgemerkte Ticket-Aktualisierungen jetzt senden`,
     `  ${brand.cli} retry <TASK-ID> [--start]   gestoppte/gescheiterte Aufgabe fortsetzen`,
+    `  ${brand.cli} start <TASK-ID> [--with-deps] Aufgabe sofort starten bzw. an die Spitze der Warteschlange (--with-deps: offene Vorbedingungen mit priorisieren)`,
     `  ${brand.cli} stop [TASK-ID]              Agent abbrechen, Arbeit auf dem Branch sichern (ohne ID: alles, ${brand.name} endet)`,
     `  ${brand.cli} clean <TASK-ID>             Aufgabe verwerfen: Branch löschen, Jira unverändert`,
     `  ${brand.cli} serve [--lan] [--no-open] [--detach]  Web-Oberfläche (auch ohne laufenden Auftrag; --detach: im Hintergrund, Protokoll in .ardai/serve.log)`,

@@ -679,7 +679,7 @@ verschiedenem Status bleibt der lokale Stand und der Konflikt wird gemeldet. Feh
 Aufgabe hier, bricht die Übernahme ab (die Quelle muss ihn zuerst pushen). Übertragene offene Aufgaben stehen an der
 Quelle danach als „übergeben“ (`handed-over`) und werden dort nicht mehr gestartet; `--keep` macht eine reine Kopie.
 Adressen der Gegenstellen dürfen `http://` sein (lokales Netz); das Token geht dann im Klartext über die Leitung, über öffentliche Verbindungen sorgst du selbst für https. Entwürfe werden nur kopiert, nicht gesperrt. Zurückschieben funktioniert in die Gegenrichtung genauso. Dafür bietet der
-MCP-Server auch `ardai_state_export`, `ardai_state_import` und `ardai_state_release`. `ardai_work` übergibt bestehende Jira-Tickets (Keys oder JQL) wie `ardai work` an die Agenten (mit `confirm=true`).
+MCP-Server auch `ardai_state_export`, `ardai_state_import` und `ardai_state_release`. `ardai_task_start` startet eine Aufgabe jetzt (`withDeps` priorisiert offene Vorbedingungen mit), wie `ardai start <ID> [--with-deps]` und der Start-Knopf in der Oberfläche. `ardai_work` übergibt bestehende Jira-Tickets (Keys oder JQL) wie `ardai work` an die Agenten (mit `confirm=true`).
 
 **Oberfläche und Instanzliste.** Auf der Seite „Instanzen“ (`/instances`) stehen alle bekannten ardai-Instanzen. Die Liste
 liegt als `ardai.instances.json` (ID, Name, Adresse) im Git-Remote und ist damit auf allen Geräten dieselbe. „Eintragen“ und
