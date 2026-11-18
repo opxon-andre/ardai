@@ -12,14 +12,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readJson, writeJsonAtomic, nowIso, log, expandEnv, sh, shAsync } from './lib/util.mjs';
 import { Git, renderPrePushHook } from './lib/git.mjs';
 import { AgentRun, latestCodexRateLimits, familyOverage, agentEnabled } from './lib/agents.mjs';
-import { taskPrompt, resumePrompt, importPrompt } from './lib/prompts.mjs';
+import { taskPrompt, resumePrompt, importPrompt, domainPrompt } from './lib/prompts.mjs';
 import { spawn } from 'node:child_process';
 import { renderReport, buildReportHtml } from './lib/report.mjs';
 import { buildHelpHtml } from './lib/help.mjs';
 import { runSourceAction, killTree, isAlive } from './lib/sources.mjs';
 import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
-import { importViaRest, applyDomainRules } from './lib/jira-import.mjs';
+import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/jira-import.mjs';
 import { createTriage, duplicatesOf } from './lib/triage.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
 import { EMBED_SCRIPT, embedOptions } from './lib/code-graph-embed.mjs';
@@ -1457,6 +1457,35 @@ async function flushSourceActions() {
 
 // source.importVia: "auto" (REST, wenn Zugang vorhanden; sonst/bei Fehler Agent), "rest" (nur REST) oder "agent".
 const importMode = () => ['rest', 'agent'].includes(config.source?.importVia) ? config.source.importVia : 'auto';
+// Der REST-Import kennt nur Pfade, die in der Beschreibung stehen. Für Tickets ohne Bereich bestimmt ein einziger kurzer
+// Agentenlauf (alle Tickets zusammen) die Repo-Pfade, damit jede Aufgabe einen eigenen Arbeitsbereich hat und sich Agenten
+// nicht in die Quere kommen. Ohne Agent oder bei Fehlern bleibt der Bereich leer (die Aufgabe serialisiert dann mit allen).
+async function deriveDomains(items) {
+  const missing = items.filter((it) => !it.domain?.length);
+  if (!missing.length || config.source?.importDomainAgent === false) return;
+  const agent = Object.keys(config.agents).find((n) => isAvailable(n));
+  if (!agent) { log(`Arbeitsbereiche: kein Agent verfügbar, ${missing.length} Aufgabe(n) ohne eigenen Bereich (${missing.map((x) => x.id).join(', ')}).`); return; }
+  const out = path.join(runtimeDir, `domains-${Date.now()}.json`);
+  log(`Arbeitsbereiche für ${missing.length} Aufgabe(n) über ${agent} ableiten …`);
+  try {
+    const run = new AgentRun({
+      pushSteps: config.pushSteps,
+      name: agent, agentCfg: agentCfgFor(agent), cwd: repoRoot, prompt: domainPrompt(missing, out, config),
+      logFile: path.join(runtimeDir, 'logs', `domains-${agent}-${Date.now()}.jsonl`), maxRunMinutes: 15,
+      extraArgs: config.agents[agent].bySize?.S?.args || config.agents[agent].bySize?.M?.args || [],
+    });
+    const outcome = await run.start();
+    if (outcome.outage) block(agent, outcome.resetsAt || Date.now() + config.fallbackBackoffMinutes * 60_000, 'Outage bei der Bereichsableitung');
+    if (!fs.existsSync(out)) throw new Error(outcome.error || 'keine Datei erzeugt');
+    const derived = sanitizeDerivedDomains(readJson(out), missing.map((x) => x.id), repoRoot);
+    for (const it of missing) if (derived[it.id]) it.domain = derived[it.id];
+    const still = missing.filter((it) => !it.domain?.length).map((x) => x.id);
+    log(`Arbeitsbereiche: ${missing.length - still.length} von ${missing.length} abgeleitet${still.length ? `, ohne Bereich: ${still.join(', ')}` : ''}.`);
+  } catch (err) {
+    log(`Arbeitsbereiche konnten nicht abgeleitet werden (${err.message}); die Aufgaben bleiben ohne eigenen Bereich.`);
+  } finally { fs.rmSync(out, { force: true }); }
+}
+
 async function tryRestImport({ keys, jql }) {
   const auth = config.source ? loadJiraAuth({ config, repoRoot }) : null;
   if (!auth) {
@@ -1466,6 +1495,7 @@ async function tryRestImport({ keys, jql }) {
   try {
     log(`Import per REST: ${jql ? `JQL "${jql}"` : keys.join(', ')}`);
     const items = await importViaRest(new JiraClient({ ...auth, timeoutMs: (config.source.requestTimeoutSeconds || 45) * 1000 }), { keys, jql, repoRoot, config });
+    await deriveDomains(items);
     return items;
   } catch (err) {
     if (importMode() === 'rest') throw err;

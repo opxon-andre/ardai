@@ -20,6 +20,7 @@
     "cloudId": "",
     "todoStatus": "To Do",
     "importVia": "auto",
+    "importDomainAgent": true,
     "maxConcurrency": 4,
     "requestTimeoutSeconds": 45
   },

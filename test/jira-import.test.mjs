@@ -66,3 +66,22 @@ test('applyDomainRules ergänzt vorhandene Testverzeichnisse des Moduls', async 
     assert.deepEqual(applyDomainRules(['a/'], [{ match: '(' }, null].filter(Boolean), root), ['a/'], 'ungültige Regel wird ignoriert');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('Bereichsableitung: nur vorhandene, repo-relative, unkritische Pfade; Prompt nennt Tickets und Ausgabedatei', async () => {
+  const { sanitizeDerivedDomains } = await import('../lib/jira-import.mjs');
+  const { domainPrompt } = await import('../lib/prompts.mjs');
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'derive-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src/a'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'secrets'), { recursive: true });
+    const raw = { 'T-1': ['src/a/', './src/a/', 'src/zzz/', '../x', '/abs', 'secrets/'], 'T-2': 'kein array', 'T-3': [] };
+    assert.deepEqual(sanitizeDerivedDomains(raw, ['T-1', 'T-2', 'T-3', 'T-4'], root), { 'T-1': ['src/a/'] });
+    assert.deepEqual(sanitizeDerivedDomains(null, ['T-1'], root), {});
+    assert.deepEqual(sanitizeDerivedDomains([], ['T-1'], root), {});
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  const prompt = domainPrompt([{ id: 'T-1', title: 'Titel', description: 'Beschr', acceptanceCriteria: ['AC1'] }], 'out.json', { exampleDomains: ['src/x/'] });
+  assert.match(prompt, /### T-1 – Titel\nBeschr\n- AC1/);
+  assert.match(prompt, /out\.json/);
+  assert.match(prompt, /src\/x\//);
+});

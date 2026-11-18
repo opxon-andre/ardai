@@ -293,6 +293,7 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `ui.port` | `4711` | Local HTTP port. |
 | `source` | object (see child fields) | Ticket source settings; Jira is the supported external source. |
 | `source.type` | `"jira"` | External source adapter: jira. |
+| `source.importDomainAgent` | `true` | REST import: tickets whose description names no repository paths get their work area from one short agent run (all such tickets together, repository paths only), so every task has its own area and agents do not collide. `false` leaves the area empty (the task then serializes with all others). |
 | `source.importVia` | `"auto"` | Ticket import path: `"auto"` reads tickets over REST without an agent when Jira credentials exist and falls back to the agent import on errors, `"rest"` is REST only, `"agent"` always uses the agent. REST import maps summary, description, acceptance criteria (heading "Acceptance Criteria"), labels, epic, blocked-by links and the Size field directly; domains are the repository paths named in the description (otherwise empty). Optional keys: `source.sizeFieldName` (default `"Size"`), `source.importSkipStatuses` (default `["In Review"]`). |
 | `source.cloudId` | `""` | Atlassian cloud ID supplied to agent MCP prompts; set per project. |
 | `source.maxConcurrency` | `4` | Simultaneous REST ticket actions (1–32); actions within one ticket remain ordered. MCP fallback remains sequential. |
