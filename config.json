@@ -35,7 +35,12 @@
     "enabled": true,
     "url": "http://localhost:11434",
     "model": "qwen2.5:1.5b",
-    "timeoutSeconds": 60
+    "timeoutSeconds": 60,
+    "triage": {
+      "enabled": false,
+      "model": "llama3.1:8b",
+      "timeoutSeconds": 120
+    }
   },
   "autoStartRunner": false,
   "maxRunMinutes": 120,

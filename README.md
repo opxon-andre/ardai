@@ -311,6 +311,10 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `ollama.url` | `"http://localhost:11434"` | Ollama server address. |
 | `ollama.model` | `"qwen2.5:1.5b"` | Model name; small models suit CPU-only machines. |
 | `ollama.timeoutSeconds` | `60` | Timeout per request; on expiry the template text is used. |
+| `ollama.triage` | object (see child fields) | Pre-decision of blocking questions with Ollama. Only suggestions in the UI (accept with one click), never applied automatically; without Ollama or on any error nothing changes. Similar open questions of one task are bundled into one decision. |
+| `ollama.triage.enabled` | `false` | Enables the pre-decision (requires `ollama.enabled`). Class a (solvable by the rules, e.g. tests/docs of the own module or shared areas): answer plus `--domain` additions; class b (human decision): a concrete question with 2–4 options and a recommendation; class c (mis-sliced ticket): a split proposal, shown only. Secrets, deployment, Keycloak and foreign modules are never proposed. |
+| `ollama.triage.model` | `"llama3.1:8b"` | Model for the pre-decision; needs to follow JSON instructions. |
+| `ollama.triage.timeoutSeconds` | `120` | Timeout per request; Ollama can be slow, the question simply waits unchanged on expiry. |
 | `autoStartRunner` | `false` | Allow retry/answer to start a background run for the entire state; --start overrides per call. |
 | `freshSession` | object (see child fields) | Session split: after a secured sub-goal (`step DONE`) the agent is ended and the task continues in a fresh session with the handoff summary, so the conversation does not grow over all steps. |
 | `freshSession.enabled` | `true` | Enables the session split. |

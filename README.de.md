@@ -313,6 +313,10 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `ollama.url` | `"http://localhost:11434"` | Adresse des Ollama-Servers. |
 | `ollama.model` | `"qwen2.5:1.5b"` | Modellname; kleine Modelle passen zu reinen CPU-Rechnern. |
 | `ollama.timeoutSeconds` | `60` | Timeout je Anfrage; danach gilt der Vorlagentext. |
+| `ollama.triage` | Objekt (siehe Unterfelder) | Vorentscheidung blockierender Fragen mit Ollama. Nur Vorschläge in der Oberfläche (mit einem Klick übernehmen), nie automatisch angewendet; ohne Ollama oder bei jedem Fehler ändert sich nichts. Gleichartige offene Fragen einer Aufgabe werden zu einer Entscheidung gebündelt. |
+| `ollama.triage.enabled` | `false` | Schaltet die Vorentscheidung ein (setzt `ollama.enabled` voraus). Klasse a (nach Regeln lösbar, z. B. Tests/Doku des eigenen Moduls oder gemeinsame Bereiche): Antwort plus `--domain`-Ergänzung; Klasse b (fachliche Entscheidung): konkrete Frage mit 2–4 Optionen und Empfehlung; Klasse c (falsch geschnitten): Schnittvorschlag, nur Anzeige. Secrets, Deployment, Keycloak und fremde Module werden nie vorgeschlagen. |
+| `ollama.triage.model` | `"llama3.1:8b"` | Modell für die Vorentscheidung; muss JSON-Anweisungen befolgen. |
+| `ollama.triage.timeoutSeconds` | `120` | Zeitlimit je Anfrage; Ollama kann langsam sein, bei Ablauf wartet die Frage unverändert. |
 | `autoStartRunner` | `false` | retry/answer dürfen einen Hintergrundlauf für den gesamten State starten; --start erlaubt es pro Aufruf. |
 | `freshSession` | Objekt (siehe Unterfelder) | Sitzungswechsel: Nach einem gesicherten Teilziel (`step DONE`) wird der Agent beendet und die Aufgabe in einer frischen Sitzung mit der Handoff-Zusammenfassung fortgesetzt, damit der Verlauf nicht über alle Schritte wächst. |
 | `freshSession.enabled` | `true` | Schaltet den Sitzungswechsel ein. |

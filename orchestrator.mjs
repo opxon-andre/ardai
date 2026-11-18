@@ -20,6 +20,7 @@ import { runSourceAction, killTree, isAlive } from './lib/sources.mjs';
 import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest, applyDomainRules } from './lib/jira-import.mjs';
+import { createTriage, duplicatesOf } from './lib/triage.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
 import { EMBED_SCRIPT, embedOptions } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
@@ -510,7 +511,9 @@ async function finishTask(agent, task, wt, outcome) {
     state.testResults.push({ ...t, taskId: task.id, epic: task.epic, agent, at });
   }
   for (const q of result?.questions || []) {
-    state.questions.push({ id: `Q${state.nextQuestion++}`, taskId: task.id, agent, at, ...q, answer: null });
+    const added = { id: `Q${state.nextQuestion++}`, taskId: task.id, agent, at, ...q, answer: null };
+    state.questions.push(added);
+    scheduleTriage(added, task);
   }
 
   const release = (reason) => {
@@ -623,6 +626,23 @@ function retryOrFail(task, reason) {
 // ---------------------------------------------------------------- Token-Budget je Aufgabe
 
 const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
+// Vorentscheidung blockierender Fragen mit Ollama (ollama.triage.enabled): nur Vorschläge in der Oberfläche, asynchron mit
+// Zeitlimit; ohne Ollama oder bei jedem Fehler bleibt alles wie bisher. Gleichartige Fragen derselben Aufgabe werden gebündelt.
+let triageFn;
+function scheduleTriage(q, task) {
+  if (!q.blocking) return;
+  const duplicates = duplicatesOf(q, state.questions);
+  if (duplicates.length) { q.duplicateOf = duplicates[0]; return; }
+  const o = config.ollama || {};
+  if (triageFn === undefined) triageFn = createTriage({ ...(o.triage || {}), url: o.url, enabled: Boolean(o.enabled && o.triage?.enabled) });
+  if (!triageFn) return;
+  triageFn({ question: q, task, rules: protocolAddendum(repoRoot, brand, config.protocolAddendum) || '', softDomains: softDomains() })
+    .then((result) => {
+      const live = state.questions.find((x) => x.id === q.id);
+      if (result && live && !live.answer) { live.triage = result; save(); scheduleReport(); }
+    }).catch(() => {});
+}
+
 // Kontingentschwelle auch für laufende Agenten: bisher wurde sie nur vor dem Start neuer Läufe geprüft, und die Claude-Fenster
 // erst nach Laufende gespeichert. Jetzt zählen die laufenden Ereignisse; bei Erreichen wird der Agent beendet (Stand gesichert,
 // Aufgabe unterbrochen, Agent bis zum Zurücksetzen gesperrt) statt das Kontingent ganz zu verbrauchen.
@@ -951,6 +971,7 @@ ${formatReport(report)}`;
     if (edits.domain.length && !(task && (task.status === DONE || task.archivedAt))) throw new Error('--domain requires a follow-up / --domain benötigt einen Nachtrag');
     q.answer = text.join(' ');
     q.answeredAt = nowIso();
+    for (const x of state.questions) if (x.duplicateOf === q.id && !x.answer) { x.answer = q.answer; x.answeredAt = q.answeredAt; } // gebündelte Fragen gleich mitbeantworten
     const stillBlocking = state.questions.some((x) => x.taskId === q.taskId && x.blocking && !x.answer);
     if (task && ['failed', 'needs-human'].includes(task.status) && !stillBlocking) {
       const failed = task.status === 'failed';
@@ -977,6 +998,23 @@ ${formatReport(report)}`;
     if (!q) throw new Error(`Unbekannter Hinweis ${args[0]}`);
     q.acknowledgedAt = nowIso();
     return t('ack.done', { id: q.id });
+  }
+  if (cmd === 'triage-accept') {
+    const q = state.questions.find((x) => x.id === args[0]);
+    const tr = q?.triage;
+    if (!q || q.answer || !tr) throw new Error('Kein offener Vorschlag für diese Frage.');
+    let text;
+    if (tr.kind === 'a') {
+      text = tr.answer;
+      if (tr.domainAdd?.length) await applyCommand('patch', [q.taskId, ...tr.domainAdd.flatMap((p) => ['--domain', `+${p}`])]);
+    } else if (tr.kind === 'b') {
+      const option = tr.options?.[Number(args[1])];
+      if (!option) throw new Error('Option wählen.');
+      text = option.answer;
+    } else throw new Error('Für diesen Vorschlag gibt es nichts zu übernehmen (Schnittvorschlag: Aufgabe neu schneiden).');
+    const message = await applyCommand('answer', [q.id, text]);
+    q.triageAcceptedAt = nowIso();
+    return message;
   }
   if (cmd === 'start') return startCommand(args);
   if (cmd === 'retry') {
@@ -1883,7 +1921,7 @@ Gegenstelle gesperrt: ${result.remoteReleased.join(', ')}` : ''}`;
         if (action === 'clean' && body.confirm !== 'CLEAN') throw new Error('Bestätigung fehlt.');
         return sendOrApply('bulk', [action, body.tasks]);
       }
-      const args = action === 'answer'  ? [body.id, body.text] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : action === 'start' ? [body.task, ...(body.withDeps ? ['--with-deps'] : [])] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
+      const args = action === 'answer'  ? [body.id, body.text] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : action === 'start' ? [body.task, ...(body.withDeps ? ['--with-deps'] : [])] : action === 'triage-accept' ? [body.task, body.option] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
       if (action === 'usage-reset' && !Object.values(config.agents).some((a) => a.kind === body.family)) throw new Error('Unbekannte Agentenfamilie.');
       if (action === 'agent-enabled' && (!Object.hasOwn(config.agents, body.agent) || typeof body.enabled !== 'boolean')) throw new Error('Ungültiger Agent oder Schalterzustand.');
       if (action === 'archive' && (!Array.isArray(args) || !args.length || args.some((id) => typeof id !== 'string' || !id.trim()))) throw new Error('Mindestens eine Aufgaben-ID angeben.');
