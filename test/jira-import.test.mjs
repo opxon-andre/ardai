@@ -85,3 +85,15 @@ test('Bereichsableitung: nur vorhandene, repo-relative, unkritische Pfade; Promp
   assert.match(prompt, /out\.json/);
   assert.match(prompt, /src\/x\//);
 });
+
+test('Dateinamen im Text werden ohne Agent zu Arbeitsbereichen; mehrdeutige Namen bleiben außen vor', async () => {
+  const { resolveFileNames, mapIssues } = await import('../lib/jira-import.mjs');
+  const files = ['Backend/Streamer/src/v3Channels.js', 'Frontend/SPA-Frontend/src/api/channelsApi.ts', 'a/index.js', 'b/index.js', 'c/foo.json'];
+  assert.deepEqual(resolveFileNames('SPA sendet (channelsApi.ts), v3Channels.js; index.js; foo.json', files).sort(), ['Backend/Streamer/src/', 'Frontend/SPA-Frontend/src/api/', 'c/']);
+  assert.deepEqual(resolveFileNames('foo.jsx kennt niemand', files), [], 'Endung wird nicht abgeschnitten');
+  assert.deepEqual(resolveFileNames('channelsApi.ts', []), []);
+  const adfDoc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Fehler in v3Channels.js' }] }] };
+  const issue = { key: 'T-1', fields: { summary: 's', labels: [], status: { name: 'To Do', statusCategory: { key: 'new' } }, issuetype: { name: 'Task' }, description: adfDoc } };
+  const [item] = mapIssues({ all: new Map([['T-1', issue]]), children: new Map(), sizeField: null, repoFiles: files, config: {} });
+  assert.deepEqual(item.domain, ['Backend/Streamer/src/']);
+});
