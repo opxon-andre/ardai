@@ -40,12 +40,17 @@
     "triage": {
       "enabled": false,
       "model": "llama3.1:8b",
-      "timeoutSeconds": 120
+      "timeoutSeconds": 120,
+      "autoApply": false
     }
   },
   "autoStartRunner": false,
   "maxRunMinutes": 120,
   "importDomainRules": [],
+  "notify": {
+    "webhookUrl": "",
+    "repeatMinutes": 360
+  },
   "removeHandoffAfterMerge": true,
   "freshSession": {
     "enabled": true,
@@ -73,8 +78,8 @@
   "phaseTests": {
     "enabled": true,
     "skipEpics": [],
-    "slotPorts": [20443, 21443, 22443],
-    "stackDataRoot": ""
+    "slots": 0,
+    "slotStateDir": ""
   },
   "phaseTestLocalSecrets": null,
   "phaseTestComposeProject": "ardai-phasetest-{project}",

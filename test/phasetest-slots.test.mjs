@@ -3,55 +3,64 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readStacks, slotOccupancy, slotAvailableFor, dataRootFrom } from '../lib/phasetest-slots.mjs';
+import { slotOptions, readExternalHolders, ownHolders, slotOccupancy, slotAvailableFor } from '../lib/phasetest-slots.mjs';
 import { selectTask } from '../lib/planning.mjs';
 import { buildReportHtml } from '../lib/report.mjs';
 
-function root(stacks) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slots-'));
-  for (const [epic, state] of Object.entries(stacks)) {
-    fs.mkdirSync(path.join(dir, epic));
-    fs.writeFileSync(path.join(dir, epic, 'stack.json'), typeof state === 'string' ? state : JSON.stringify(state));
-  }
-  fs.mkdirSync(path.join(dir, 'ohne-zustand'));
-  return dir;
-}
-const PORTS = [20443, 21443, 22443];
+const pt = (id, epic, status) => ({ id, type: 'phase-test', epic, status });
 
-test('Slots: Belegung aus stack.json, nur lebende Besitzer zählen, Schätzung aus offenen Phasentests', () => {
-  const dir = root({
-    'dev-801': { ports: { https: 20443, db: 25000 }, ownerPid: 11, started: 1_700_000_000 },
-    'dev-802': { ports: { https: 21443 }, ownerPid: 22, started: 1_700_000_100 },
-    'dev-803': 'kaputt',
-  });
+test('Slots: ohne Konfiguration (slots 0) weder Anzeige noch Warten', () => {
+  const o = slotOptions({});
+  assert.equal(o.slots, 0);
+  assert.equal(slotAvailableFor('E', o, { tasks: [pt('1', 'A', 'running'), pt('2', 'B', 'running')] }), true);
+  assert.deepEqual(slotOccupancy(o, {}), []);
+  assert.equal(slotOptions({ slots: '3', slotStateFile: '' }).stateFile, 'stack.json');
+});
+
+test('Slots: Halter aus dem eigenen State (laufende/unterbrochene Phasentests), je Epic einmal', () => {
+  const tasks = [pt('1', 'A', 'running'), pt('2', 'a', 'interrupted'), pt('3', 'B', 'ready'), pt('4', 'C', 'done'), { id: 'X', type: 'impl', epic: 'D', status: 'running' }];
+  assert.deepEqual(ownHolders(tasks).map((h) => h.epic), ['A']);
+  const occ = slotOccupancy(slotOptions({ slots: 2 }), { tasks, etaMinutesPerTest: 30 });
+  assert.equal(occ.length, 2);
+  assert.equal(occ[0].free, false);
+  assert.equal(occ[0].taskId, '1');
+  assert.equal(occ[0].remaining, 2);
+  assert.equal(occ[1].free, true);
+});
+
+test('Slots: externe Zustandsdateien, nur lebende Besitzer, Sekunden und Millisekunden, eigene Feldnamen', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slots-'));
   try {
-    const stacks = readStacks(dir, { alive: (pid) => pid === 11 });
-    assert.deepEqual(stacks.map((s) => s.epic).sort(), ['dev-801', 'dev-802']);
-    const tasks = [
-      { id: 'PT-1', type: 'phase-test', epic: 'DEV-801', status: 'running' },
-      { id: 'PT-2', type: 'phase-test', epic: 'DEV-801', status: 'ready' },
-      { id: 'PT-0', type: 'phase-test', epic: 'DEV-801', status: 'done' },
-    ];
-    const occ = slotOccupancy(stacks, PORTS, { tasks, etaMinutesPerTest: 30 });
-    assert.equal(occ[0].free, false);
-    assert.equal(occ[0].epic, 'dev-801');
-    assert.equal(occ[0].taskId, 'PT-1');
-    assert.equal(occ[0].remaining, 2);
-    assert.equal(occ[0].since, 1_700_000_000_000);
-    assert.equal(occ[0].until, 1_700_000_000_000 + 2 * 30 * 60_000);
-    assert.equal(occ[1].free, true, 'Besitzer tot: Slot gilt als frei');
-    assert.equal(occ[2].free, true);
+    const write = (name, state, file = 'stack.json') => {
+      fs.mkdirSync(path.join(dir, name), { recursive: true });
+      fs.writeFileSync(path.join(dir, name, file), typeof state === 'string' ? state : JSON.stringify(state));
+    };
+    write('e1', { ownerPid: 11, started: 1_700_000_000 });
+    write('e2', { ownerPid: 22, started: 1_700_000_100_000 });
+    write('e3', 'kaputt');
+    write('e4', { pid: 44, since: 1_700_000_200 }, 'lock.json');
+    fs.mkdirSync(path.join(dir, 'leer'));
+    const alive = (pid) => pid !== 22;
+    const holders = readExternalHolders(slotOptions({ slots: 3, slotStateDir: dir }), { alive });
+    assert.deepEqual(holders.map((h) => [h.epic, h.since]), [['e1', 1_700_000_000_000]]);
+    const custom = readExternalHolders(slotOptions({ slots: 3, slotStateDir: dir, slotStateFile: 'lock.json', slotPidField: 'pid', slotStartedField: 'since' }), { alive });
+    assert.deepEqual(custom.map((h) => h.epic), ['e4']);
+    const occ = slotOccupancy(slotOptions({ slots: 2 }), { tasks: [pt('1', 'E1', 'running')], external: holders, etaMinutesPerTest: 10 });
+    assert.equal(occ[0].epic, 'E1');
+    assert.equal(occ[0].since, 1_700_000_000_000, 'Startzeit aus der externen Datei ergänzt');
+    assert.equal(occ[1].free, true, 'derselbe Epic zählt nur einmal');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  assert.deepEqual(readStacks(null), []);
-  assert.deepEqual(readStacks(path.join(os.tmpdir(), 'gibt-es-nicht-slots')), []);
+  assert.deepEqual(readExternalHolders(slotOptions({ slots: 1 })), []);
+  assert.deepEqual(readExternalHolders(slotOptions({ slots: 1, slotStateDir: path.join(os.tmpdir(), 'gibt-es-nicht-slots') })), []);
 });
 
 test('Slots: Phasentest wartet nur, wenn alle Slots von anderen Epics belegt sind', () => {
-  const full = PORTS.map((port, i) => ({ port, free: false, epic: `dev-80${i}` }));
-  assert.equal(slotAvailableFor('DEV-900', full), false);
-  assert.equal(slotAvailableFor('DEV-801', full), true, 'der Epic hält schon einen Slot');
-  assert.equal(slotAvailableFor('DEV-900', [...full.slice(0, 2), { port: 22443, free: true }]), true);
-  assert.equal(slotAvailableFor('DEV-900', []), true, 'ohne Slots kein Warten');
+  const o = slotOptions({ slots: 2 });
+  const tasks = [pt('1', 'A', 'running'), pt('2', 'B', 'running')];
+  assert.equal(slotAvailableFor('C', o, { tasks }), false);
+  assert.equal(slotAvailableFor('a', o, { tasks }), true, 'der Epic hält schon einen Slot');
+  assert.equal(slotAvailableFor('C', o, { tasks: [tasks[0]] }), true);
+  assert.equal(slotAvailableFor('C', o, { tasks: [tasks[0]], external: [{ epic: 'X' }] }), false, 'externe Halter zählen mit');
 });
 
 test('Slots: die Auswahl überspringt einen wartenden Phasentest und nimmt andere Aufgaben', () => {
@@ -65,12 +74,9 @@ test('Slots: die Auswahl überspringt einen wartenden Phasentest und nimmt ander
   assert.equal(selectTask('codex', [tasks[0]], agents)?.id, 'PT', 'ohne Bedingung startet er wie bisher');
 });
 
-test('Slots: Datenwurzel aus Konfiguration oder Umgebung; Bericht zeigt die Tabelle nur mit Konfiguration', () => {
-  assert.equal(dataRootFrom({}, {}), null);
-  assert.equal(dataRootFrom({}, { SW_PHASETEST_DATA_ROOT: ' /d ' }), '/d');
-  assert.equal(dataRootFrom({ stackDataRoot: '/c' }, { SW_PHASETEST_DATA_ROOT: '/d' }), '/c');
+test('Slots: Bericht zeigt die Tabelle nur mit Konfiguration', () => {
   const state = { tasks: [], agents: {}, testResults: [], questions: [] };
-  const info = { configured: true, slots: [{ port: 20443, free: false, epic: 'dev-807', since: 1_700_000_000_000, taskId: 'PT-1', remaining: 1, until: 1_700_003_600_000 }, { port: 21443, free: true }, { port: 22443, free: true }] };
+  const info = { configured: true, slots: [{ index: 1, free: false, epic: 'dev-807', since: 1_700_000_000_000, taskId: 'PT-1', remaining: 1, until: 1_700_003_600_000 }, { index: 2, free: true }, { index: 3, free: true }] };
   const html = buildReportHtml(state, { phaseSlots: info });
   assert.match(html, /Phasentest-Slots/);
   assert.match(html, /2 von 3 frei/);

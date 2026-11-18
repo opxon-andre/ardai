@@ -20,8 +20,9 @@ import { runSourceAction, killTree, isAlive } from './lib/sources.mjs';
 import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/jira-import.mjs';
-import { createTriage, duplicatesOf } from './lib/triage.mjs';
-import { readStacks, slotOccupancy, slotAvailableFor, dataRootFrom, DEFAULT_SLOT_PORTS } from './lib/phasetest-slots.mjs';
+import { createTriage, duplicatesOf, autoEligible } from './lib/triage.mjs';
+import { notifyOptions, shouldNotify, stallKey, sendWebhook } from './lib/notify.mjs';
+import { slotOptions, readExternalHolders, slotOccupancy, slotAvailableFor } from './lib/phasetest-slots.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
 import { EMBED_SCRIPT, embedOptions, parseEmbedSummary, describeEmbedSummary, needsEmbedding, externalRefreshRunning } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
@@ -280,23 +281,24 @@ function block(name, untilMs, reason) {
 
 // ---------------------------------------------------------------- Auswahl
 
-// Phasentest-Slots (lokale Kante, feste Ports): Belegung aus den Zustandsdateien von phasetest_stack.py. Sind alle Slots von
-// anderen Epics belegt, wartet ein Phasentest auf einen freien Slot, statt zu scheitern. Ohne Datenwurzel/Slots: keine Wirkung.
+// Phasentest-Slots (phaseTests.slots): höchstens so viele Epics testen gleichzeitig. Halter kommen aus dem eigenen State und
+// optional aus Zustandsdateien eines externen Werkzeugs (phaseTests.slotStateDir). Sind alle Slots von anderen Epics belegt,
+// wartet ein Phasentest auf einen freien Slot, statt zu scheitern. Ohne slots (0): keine Wirkung.
 function phaseSlots() {
   const cfg = config.phaseTests || {};
-  const ports = Array.isArray(cfg.slotPorts) ? cfg.slotPorts.map(Number).filter(Number.isFinite) : DEFAULT_SLOT_PORTS;
-  const root = dataRootFrom(cfg);
-  if (!ports.length || !root) return { configured: false, slots: [] };
-  return { configured: true, slots: slotOccupancy(readStacks(root), ports, { tasks: state.tasks, etaMinutesPerTest: cfg.maxRunMinutes || 60 }) };
+  const options = slotOptions({ ...cfg, slotStateDir: cfg.slotStateDir ? expandEnv(cfg.slotStateDir) : '' });
+  if (!options.slots) return { configured: false, slots: [], options };
+  const external = readExternalHolders(options);
+  return { configured: true, options, external, slots: slotOccupancy(options, { tasks: state.tasks, external, etaMinutesPerTest: cfg.maxRunMinutes || 60 }) };
 }
 const slotWaitLogged = new Map();
 function phaseTestSlotFree(task) {
   if (task.type !== 'phase-test') return true;
-  const { slots } = phaseSlots();
-  if (slotAvailableFor(task.epic, slots)) return true;
+  const info = phaseSlots();
+  if (!info.configured || slotAvailableFor(task.epic, info.options, { tasks: state.tasks, external: info.external })) return true;
   if (Date.now() - (slotWaitLogged.get(task.epic) || 0) > 10 * 60_000) {
     slotWaitLogged.set(task.epic, Date.now());
-    log(`${task.id}: wartet auf einen freien Phasentest-Slot (belegt: ${slots.map((s) => s.epic).filter(Boolean).join(', ')}).`);
+    log(`${task.id}: wartet auf einen freien Phasentest-Slot (belegt: ${info.slots.map((s) => s.epic).filter(Boolean).join(', ')}).`);
   }
   return false;
 }
@@ -706,8 +708,30 @@ function scheduleTriage(q, task) {
   triageFn({ question: q, task, rules: protocolAddendum(repoRoot, brand, config.protocolAddendum) || '', softDomains: softDomains() })
     .then((result) => {
       const live = state.questions.find((x) => x.id === q.id);
-      if (result && live && !live.answer) { live.triage = result; save(); scheduleReport(); }
+      if (result && live && !live.answer) {
+        live.triage = result; save(); scheduleReport();
+        // Optional (ollama.triage.autoApply): eng definierte Regelfälle gleich übernehmen, nie Klasse b/c, nie Sensibles.
+        if (o.triage?.autoApply === true && autoEligible(result)) {
+          applyCommand('triage-accept', [live.id])
+            .then((message) => { live.triageAuto = true; addNote(task, `Frage ${live.id} automatisch beantwortet (Regelfall): ${result.summary}`); log(`${task.id}: Frage ${live.id} automatisch beantwortet (Regelfall).`); save(); wake(); return message; })
+            .catch((error) => log(`${task.id}: automatische Übernahme für ${live.id} nicht möglich: ${error.message}`));
+        }
+      }
     }).catch(() => {});
+}
+
+// Benachrichtigung bei Stillstand (notify.webhookUrl): einmal je neuem Stillstand, danach erneut nach notify.repeatMinutes.
+// Endet der Stillstand, gilt der nächste wieder als neu.
+let stallNotified = null;
+async function notifyStall(stall) {
+  const opts = notifyOptions(config.notify);
+  if (!opts.webhookUrl) return;
+  if (!stall) { stallNotified = null; return; }
+  const key = stallKey(stall);
+  if (!shouldNotify(stallNotified, key, Date.now(), opts.repeatMinutes)) return;
+  stallNotified = { key, at: Date.now() };
+  const result = await sendWebhook(opts.webhookUrl, { event: 'stall', text: `${brand.name}: ${describeStall(stall)}`, project: path.basename(repoRoot), tasks: stall.waiting, questions: stall.questions });
+  log(result.ok ? 'Benachrichtigung über den Stillstand gesendet.' : `Benachrichtigung über den Stillstand fehlgeschlagen: ${result.error}`);
 }
 
 // Kontingentschwelle auch für laufende Agenten: bisher wurde sie nur vor dem Start neuer Läufe geprüft, und die Claude-Fenster
@@ -1078,7 +1102,19 @@ ${formatReport(report)}`;
       const option = tr.options?.[Number(args[1])];
       if (!option) throw new Error('Option wählen.');
       text = option.answer;
-    } else throw new Error('Für diesen Vorschlag gibt es nichts zu übernehmen (Schnittvorschlag: Aufgabe neu schneiden).');
+    } else {
+      if (!tr.split?.length) throw new Error('Der Schnittvorschlag enthält keine Teilaufgaben.');
+      const task = taskById(q.taskId);
+      const ctx = { dir: draftsPath(), tasks: currentTasks(), softDomains: softDomains() };
+      const created = draftCommand(['new', '--mode', 'adhoc', ...(task?.epic ? ['--epic', task.epic] : []), `Neuschnitt ${q.taskId}: ${task?.title || ''}`.trim()], ctx);
+      const id = /^(\S+) angelegt/.exec(created)?.[1];
+      if (!id) throw new Error(created);
+      const domains = [...new Set(tr.split.flatMap((s) => s.domain || []))];
+      if (domains.length) draftCommand(['set', id, ...domains.flatMap((d) => ['--domain', `+${d}`])], ctx);
+      for (const part of tr.split) draftCommand(['subtask', id, part.title, '--text', `Bereich: ${(part.domain || []).join(', ') || '-'}; Größe: ${part.size}`], ctx);
+      q.triageAcceptedAt = nowIso();
+      return `Schnittvorschlag als Entwurf ${id} angelegt (${tr.split.length} Teilaufgaben). ${q.taskId} bleibt unverändert, die Frage ${q.id} bleibt offen, bis du sie beantwortest.`;
+    }
     const message = await applyCommand('answer', [q.id, text]);
     q.triageAcceptedAt = nowIso();
     return message;
@@ -1831,6 +1867,7 @@ async function cmdRun(args, { source = null } = {}) {
       log(`${describeStall(stall)} Warte auf deine Antworten, siehe "${brand.cli} status" bzw. ${link(reportFile)}`);
       lastWaitingLog = Date.now();
     }
+    await notifyStall(stall);
     } catch (err) {
       // Ein Fehler in einem Takt darf ardai nicht beenden (unbeaufsichtigter Betrieb).
       log(`Fehler im Takt, ${brand.name} läuft weiter:`, err.stack || err.message);
