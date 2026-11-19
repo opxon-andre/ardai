@@ -22,7 +22,7 @@ import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/jira-import.mjs';
 import { createTriage, duplicatesOf, autoEligible } from './lib/triage.mjs';
 import { notifyOptions, shouldNotify, stallKey, sendWebhook } from './lib/notify.mjs';
-import { slotOptions, readExternalHolders, slotOccupancy, slotAvailableFor } from './lib/phasetest-slots.mjs';
+import { slotOptions, readExternalHolders, slotOccupancy, slotAvailableFor, queueInfo } from './lib/phasetest-slots.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
 import { EMBED_SCRIPT, embedOptions, parseEmbedSummary, describeEmbedSummary, needsEmbedding, externalRefreshRunning } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
@@ -289,7 +289,7 @@ function phaseSlots() {
   const options = slotOptions({ ...cfg, slotStateDir: cfg.slotStateDir ? expandEnv(cfg.slotStateDir) : '' });
   if (!options.slots) return { configured: false, slots: [], options };
   const external = readExternalHolders(options);
-  return { configured: true, options, external, slots: slotOccupancy(options, { tasks: state.tasks, external, etaMinutesPerTest: cfg.maxRunMinutes || 60 }) };
+  return { configured: true, options, external, queue: queueInfo(options, { tasks: state.tasks, external }), slots: slotOccupancy(options, { tasks: state.tasks, external, etaMinutesPerTest: cfg.maxRunMinutes || 60 }) };
 }
 const slotWaitLogged = new Map();
 function phaseTestSlotFree(task) {

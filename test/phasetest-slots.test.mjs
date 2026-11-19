@@ -84,3 +84,25 @@ test('Slots: Bericht zeigt die Tabelle nur mit Konfiguration', () => {
   assert.doesNotMatch(buildReportHtml(state, { phaseSlots: { configured: false, slots: [] } }), /Phasentest-Slots/);
   assert.doesNotMatch(buildReportHtml(state, {}), /Phasentest-Slots/);
 });
+
+test('Warteschlange: nicht gestartete Phasentests, davon die ohne freien Slot', async () => {
+  const { queueInfo } = await import('../lib/phasetest-slots.mjs');
+  const o = slotOptions({ slots: 1 });
+  const tasks = [pt('1', 'A', 'running'), pt('2', 'A', 'ready'), pt('3', 'B', 'ready'), pt('4', 'B', 'ready'), pt('5', 'C', 'blocked'), pt('6', 'D', 'done'), { id: 'X', type: 'impl', epic: 'E', status: 'ready' }];
+  assert.deepEqual(queueInfo(o, { tasks }), { queued: 4, waitingForSlot: 2 }, 'A hält den Slot, B wartet, blockierte warten nicht auf den Slot');
+  assert.deepEqual(queueInfo(slotOptions({ slots: 3 }), { tasks }), { queued: 4, waitingForSlot: 0 });
+});
+
+test('Bericht: Kacheln untereinander, Warteschlange sichtbar, Hinweistexte entfernt', () => {
+  const state = { tasks: [], agents: {}, testResults: [], questions: [] };
+  const html = buildReportHtml(state, {
+    graphStats: { enabled: true, graphs: [{ name: 'claude', status: 'ready', files: 1, nodes: 2, edges: 1, functions: 1, classes: 0, languages: [], updatedAt: null, branch: null, incomplete: false, vectors: 0, embeddable: 0 }] },
+    phaseSlots: { configured: true, queue: { queued: 5, waitingForSlot: 2 }, slots: [{ index: 1, free: true }] },
+  }, );
+  assert.match(html, /class="stack-cards">[\s\S]*Code Review Graph[\s\S]*Phasentest-Slots/);
+  assert.match(html, /In der Warteschlange: 5 Phasentest\(s\) \(davon 2 warten auf einen freien Slot\)/);
+  for (const gone of ['Indexstand = letzte Indexaktualisierung', 'Sind alle Slots belegt, wartet', 'Gilt für alle Geschwisteragenten']) assert.doesNotMatch(html, new RegExp(gone));
+  const onlySlots = buildReportHtml(state, { phaseSlots: { configured: true, slots: [{ index: 1, free: true }] } });
+  assert.doesNotMatch(onlySlots, /class="stack-cards"/);
+  assert.match(onlySlots, /In der Warteschlange: 0 Phasentest/);
+});

@@ -164,7 +164,7 @@ test('graph card sits beside agents and reports separate indexes and unavailable
   assert.match(card, /<details class="graph-index" id="graph-index-codex">\s*<summary>/);
   assert.equal((card.match(/<details class="graph-index"/g) || []).length, 3);
   assert.doesNotMatch(card, /<details[^>]*\sopen(?:[\s=>])/);
-  assert.match(card, /Die Statistikabfrage liest den vorhandenen Index/);
+  assert.doesNotMatch(card, /Die Statistikabfrage liest den vorhandenen Index/, 'Hinweistext wurde entfernt');
   assert.match(card, /<dt>Dateien<\/dt><dd>5<\/dd>/);
   assert.match(card, /<dt>Knoten<\/dt><dd>30<\/dd>/);
   assert.match(card, /<dt>Beziehungen<\/dt><dd>40<\/dd>/);
