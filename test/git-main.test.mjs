@@ -180,3 +180,16 @@ test('a merged task leaves no .handoff file in integration, the task branch keep
     assert.equal(g(e.ardai, 'rev-parse', 'integration'), g(e.ardai, 'rev-parse', 'origin/integration'));
   } finally { e.cleanup(); }
 });
+
+test('integration branch held by the project checkout: reported as kind prepare instead of an exception', () => {
+  const e = setup();
+  try {
+    taskBranch(e, 'task/T-5', 't5.txt', 'z\n');
+    e.git.ensureWorktree('integration');
+    g(e.ardai, 'switch', '-q', 'integration');
+    const result = e.git.mergeIntoIntegration('task/T-5', 'Merge task/T-5');
+    assert.equal(result.ok, false);
+    assert.equal(result.kind, 'prepare');
+    assert.match(result.detail, /already used by worktree/);
+  } finally { e.cleanup(); }
+});

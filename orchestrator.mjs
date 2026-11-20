@@ -386,7 +386,15 @@ async function startTask(agent, task) {
   });
   const p = run.start()
     .then((outcome) => finishTask(agent, task, wt, outcome))
-    .catch((err) => log(`${task.id}: Fehler bei Auswertung`, err.stack))
+    .catch((err) => {
+      log(`${task.id}: Fehler bei Auswertung`, err.stack);
+      // Nach einem Auswertungsfehler darf die Aufgabe nicht als "läuft" ohne Agent hängen bleiben (leere Kachel, Checkpoint ohne Worktree).
+      if (task.status === 'running' && !task.assignedAgent) {
+        task.status = 'interrupted';
+        addNote(task, `Auswertung fehlgeschlagen: ${String(err.message).slice(0, 200)}`);
+        save();
+      }
+    })
     .finally(() => { activeRuns.delete(agent); liveRuns.delete(agent); wake(); });
   activeRuns.set(agent, p);
   liveRuns.set(agent, run);
@@ -637,11 +645,11 @@ async function finishTask(agent, task, wt, outcome) {
           result.summary || '',
           tests.length ? t('jira.comment.tests', { passed, total: tests.length }) : '',
         ].filter(Boolean).join('\n\n') });
-      } else if (merge.kind === 'diverged' || merge.kind === 'push') {
+      } else if (merge.kind === 'diverged' || merge.kind === 'push' || merge.kind === 'prepare') {
         // Kein Konflikt des Tasks: ein erneuter Agentenlauf würde daran nichts ändern.
         task.status = 'needs-human';
         task.notes = [...(task.notes || []), `Merge nach ${config.integrationBranch} nicht möglich: ${merge.detail}`];
-        addNote(task, `Merge nach ${config.integrationBranch} nicht möglich (${merge.kind === 'push' ? 'Push abgelehnt' : 'Branch divergiert'}). Nach Klärung: ${brand.cli} retry ${task.id}`);
+        addNote(task, `Merge nach ${config.integrationBranch} nicht möglich (${merge.kind === 'push' ? 'Push abgelehnt' : merge.kind === 'prepare' ? 'Integrations-Worktree nicht bereit' : 'Branch divergiert'}). Nach Klärung: ${brand.cli} retry ${task.id}`);
       } else {
         task.mergeConflicts = (task.mergeConflicts || 0) + 1;
         task.notes = [...(task.notes || []), `Merge-Konflikt mit ${config.integrationBranch}: zuerst "git merge ${config.integrationBranch}" im Task-Branch ausführen, Konflikte lösen, Tests erneut prüfen.`];
