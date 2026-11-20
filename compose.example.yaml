@@ -10,6 +10,7 @@ services:
         NODE_IMAGE: ${NODE_IMAGE:-node:24-bookworm}
         CODEX_VERSION: ${CODEX_VERSION:-latest}
         CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+    container_name: ardai
     init: true
     # Background priority: under CPU contention ardai gets a smaller share than other containers and host
     # processes (relative weight, Docker default 1024). cpus is an optional hard limit; 0 = none.
