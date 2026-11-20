@@ -25,12 +25,13 @@ test('embed script uses the code_review_graph stores on the worktree graph', () 
 test('Embedding-Ergebnis: Abdeckung aus der JSON-Zusammenfassung, Protokolltext mit Anzahl, Abdeckung und Dauer', async () => {
   const { parseEmbedSummary, describeEmbedSummary } = await import('../lib/code-graph-embed.mjs');
   const s = parseEmbedSummary('Warnung\n{"embedded": 2059, "vectors": 21188, "nodes": 21188}\n');
-  assert.deepEqual(s, { embedded: 2059, vectors: 21188, nodes: 21188, coverage: 1 });
+  assert.deepEqual(s, { embedded: 2059, reused: 0, vectors: 21188, nodes: 21188, coverage: 1 });
   assert.match(describeEmbedSummary(s, 42), /2\.059 Knoten eingebettet, Abdeckung 100\.0 % \(21\.188 von 21\.188\), 42 s/);
   const partial = parseEmbedSummary('{"embedded":0,"vectors":19129,"nodes":21188}');
   assert.ok(partial.coverage < 0.91 && partial.coverage > 0.9);
   assert.equal(parseEmbedSummary('kein json'), null);
   assert.equal(parseEmbedSummary('{"embedded":1,"vectors":1,"nodes":0}').coverage, null);
+  assert.match(describeEmbedSummary(parseEmbedSummary('{"embedded":5,"reused":20000,"vectors":20005,"nodes":20005}'), 3), /5 Knoten eingebettet, 20.000 aus dem Vektor-Cache übernommen/);
   assert.match(describeEmbedSummary(null, 5), /abgeschlossen \(5 s\)/);
 });
 
@@ -51,4 +52,14 @@ test('Unvollständige Graphen werden erkannt; ein laufender externer Refresh (Sp
     fs.writeFileSync(path.join(dir, '.code-review-graph', 'refresh.lock'), 'abc');
     assert.equal(externalRefreshRunning(dir, () => true), null, 'ungültige PID');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Vektor-Cache: Standardort im Laufzeitordner, eigener Pfad mit Variablen, abschaltbar; Skript nutzt (text_hash, provider)', async () => {
+  const { embedCachePath } = await import('../lib/code-graph-embed.mjs');
+  const path = await import('node:path');
+  assert.equal(embedCachePath({}, { runtimeDir: '/r' }), path.join('/r', 'embedding-cache.db'));
+  assert.equal(embedCachePath({ embedCache: false }, { runtimeDir: '/r' }), '');
+  assert.equal(embedCachePath({ embedCache: '%X%/c.db' }, { expand: (v) => v.replace('%X%', '/shared') }), path.resolve('/shared/c.db'));
+  assert.match(EMBED_SCRIPT, /ARDAI_EMBED_CACHE/);
+  assert.match(EMBED_SCRIPT, /text_hash, provider/);
 });

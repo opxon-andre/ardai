@@ -24,7 +24,7 @@ import { createTriage, duplicatesOf, autoEligible } from './lib/triage.mjs';
 import { notifyOptions, shouldNotify, stallKey, sendWebhook } from './lib/notify.mjs';
 import { slotOptions, readExternalHolders, slotOccupancy, slotAvailableFor, queueInfo } from './lib/phasetest-slots.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
-import { EMBED_SCRIPT, embedOptions, parseEmbedSummary, describeEmbedSummary, needsEmbedding, externalRefreshRunning } from './lib/code-graph-embed.mjs';
+import { EMBED_SCRIPT, embedCachePath, embedOptions, parseEmbedSummary, describeEmbedSummary, needsEmbedding, externalRefreshRunning } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
@@ -444,7 +444,8 @@ async function refreshEmbeddings(py, wt, { wait = false } = {}) {
   if (external) { log(`${name}: externer Graph-Refresh läuft (PID ${external}), Embeddings entfallen hier.`); return; }
   const started = performance.now();
   embedTried.set(wt, Date.now());
-  const job = shAsync(py, ['-c', EMBED_SCRIPT, wt], { check: false, timeout: opts.timeoutMinutes * 60_000, maxBuffer: 16 * 1024 * 1024 })
+  const cache = embedCachePath(config.codeGraph, { runtimeDir, expand: expandEnv });
+  const job = shAsync(py, ['-c', EMBED_SCRIPT, wt], { check: false, env: { ...process.env, ARDAI_EMBED_CACHE: cache }, timeout: opts.timeoutMinutes * 60_000, maxBuffer: 16 * 1024 * 1024 })
     .then((r) => {
       const secs = ((performance.now() - started) / 1000).toFixed(0);
       if (r.code === 0) {

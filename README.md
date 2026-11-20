@@ -411,6 +411,7 @@ These are optional runtime/loader settings not present in the raw default config
 | `codeGraph.embedWaitSeconds` | `120` | How long an agent start waits for the refresh; a longer run (e.g. the first one of a worktree, 1½–2 h) continues in the background. |
 | `codeGraph.embedTimeoutMinutes` | `240` | Hard time limit of one embedding job. |
 | `codeGraph.embedResumeMinutes` | `10` | Pause between attempts to complete a graph that still has nodes without vector (checked every tick from the graph statistics, also after a restart or an aborted job). Also after every merged task the worktree is refreshed in the background. If another refresh runs for that worktree (`.code-review-graph/refresh.lock` with a live PID, e.g. from the Git hooks), ardai skips its own. |
+| `codeGraph.embedCache` | `unset` | SQLite file with computed vectors, keyed by the node text (not its path): all worktrees reuse them, and copying the file hands them to another ardai instance (Windows, WSL, other machine). Empty = `<runtime folder>/embedding-cache.db`; `false` = off; `%VARIABLE%` allowed. Vectors of an existing graph are added on the next run. |
 | `codeGraph.python` | `unset` | Python executable with code_review_graph installed; %VARIABLE% supported. Builds/updates per worktree, adds MCP with auto-watch. |
 | `contextDocs[].path` | `unset` | Project-relative document reference; agent is instructed to read it. |
 | `contextDocs[].note` | `unset` | Optional context note, e.g. obsolete sections to ignore. |
