@@ -7,12 +7,18 @@ FROM ${DOCKER_CLI_IMAGE} AS docker-cli
 FROM ${NODE_IMAGE}
 ARG CODEX_VERSION=latest
 ARG CLAUDE_CODE_VERSION=latest
+ARG CRG_VERSION=2.4.0
 # Install only what the base image lacks: on node:24-bookworm this is nothing (no apt-get update, no download).
 RUN missing=""; \
-    for p in git openssh-client ca-certificates curl python3; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done; \
+    for p in git openssh-client ca-certificates curl python3 python3-venv; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done; \
     if [ -n "$missing" ]; then apt-get update && apt-get install -y --no-install-recommends $missing && rm -rf /var/lib/apt/lists/*; fi
 # Own layer: the two agent CLIs are the only large download and stay cached while the lines above and the versions are unchanged.
 RUN npm install --global "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+# Code Review Graph (codeGraph.python = /opt/code-review-graph/bin/python) in its own venv; the version matches the graphs of the
+# hosts that share an embedding cache (graph database schema).
+RUN python3 -m venv /opt/code-review-graph \
+    && /opt/code-review-graph/bin/pip install --no-cache-dir "code-review-graph==${CRG_VERSION}" \
+    && /opt/code-review-graph/bin/python -c "import code_review_graph"
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 WORKDIR /opt/ardai

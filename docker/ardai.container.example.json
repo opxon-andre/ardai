@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "codeGraph": { "python": null },
+  "codeGraph": { "python": "/opt/code-review-graph/bin/python" },
   "ollama": { "enabled": false },
   "agents": {
     "codex": { "command": "codex", "sessionsDir": "~/.codex/sessions" }
