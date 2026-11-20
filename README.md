@@ -320,7 +320,8 @@ Values are JSON; CLI argument arrays are exact defaults.
 | `autoStartRunner` | `false` | Allow retry/answer to start a background run for the entire state; --start overrides per call. |
 | `freshSession` | object (see child fields) | Session split: after a secured sub-goal (`step DONE`) the agent is ended and the task continues in a fresh session with the handoff summary, so the conversation does not grow over all steps. |
 | `freshSession.enabled` | `true` | Enables the session split. |
-| `freshSession.minTokens` | `400000` | Only split once the current session has used at least this many tokens (incl. cache). |
+| `freshSession.minTokens` | `400000` | Fallback if the context size is unknown (e.g. Codex): only split once the current session has used at least this many tokens (incl. cache). |
+| `freshSession.minContextTokens` | `100000` | Only split (and, on a restart after a secured sub-goal, start fresh instead of resuming the old session) once the context every further step re-reads is at least this large. A fresh session starts at about 25 k, so a small context is not worth the split. |
 | `freshSession.settleSeconds` | `20` | Wait after `step DONE` before splitting, so a finishing agent can still write `result.json`. |
 | `removeHandoffAfterMerge` | `true` | After merging a task into the integration branch, its `.handoff/<ID>.md` is removed there (one extra commit, the task branch keeps the file). |
 | `importDomainRules` | `[]` | Rules that widen the work area of imported tickets, e.g. `[{"match":"^src/Backend/([^/]+)/","add":["testing/Backend/$1/"]}]`: for every domain entry matching `match`, the `add` paths (with `$1`… from the match) are added if they exist. Keeps a module's existing tests in scope so agents do not need to ask. |

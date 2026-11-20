@@ -151,3 +151,13 @@ test('step DONE leaves a marker for the orchestrator; NOTE does not', (t) => {
   assert.equal(data.message, 'Teilziel A');
   assert.ok(Date.now() - data.at < 60_000);
 });
+
+test('Kontextgröße aus einer Claude-Zeile: input + Cache gelesen + Cache geschrieben; andere Zeilen liefern null', async () => {
+  const { contextTokensFromLine } = await import('../lib/usage.mjs');
+  const line = JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 2, cache_read_input_tokens: 60000, cache_creation_input_tokens: 1500, output_tokens: 40 } } });
+  assert.equal(contextTokensFromLine(line), 61502);
+  assert.equal(contextTokensFromLine(JSON.stringify({ type: 'user', message: { usage: { input_tokens: 5 } } })), null);
+  assert.equal(contextTokensFromLine(JSON.stringify({ type: 'assistant', message: { content: [] } })), null);
+  assert.equal(contextTokensFromLine('kein json "usage" "assistant"'), null);
+  assert.equal(contextTokensFromLine(undefined), null);
+});

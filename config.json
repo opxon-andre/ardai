@@ -55,6 +55,7 @@
   "freshSession": {
     "enabled": true,
     "minTokens": 400000,
+    "minContextTokens": 100000,
     "settleSeconds": 20
   },
   "maxAttempts": 2,

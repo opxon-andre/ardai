@@ -322,7 +322,8 @@ Werte sind JSON; die CLI-Argumentlisten sind die exakten Defaults.
 | `autoStartRunner` | `false` | retry/answer dürfen einen Hintergrundlauf für den gesamten State starten; --start erlaubt es pro Aufruf. |
 | `freshSession` | Objekt (siehe Unterfelder) | Sitzungswechsel: Nach einem gesicherten Teilziel (`step DONE`) wird der Agent beendet und die Aufgabe in einer frischen Sitzung mit der Handoff-Zusammenfassung fortgesetzt, damit der Verlauf nicht über alle Schritte wächst. |
 | `freshSession.enabled` | `true` | Schaltet den Sitzungswechsel ein. |
-| `freshSession.minTokens` | `400000` | Wechsel erst, wenn die aktuelle Sitzung mindestens so viele Tokens (inkl. Cache) verbraucht hat. |
+| `freshSession.minTokens` | `400000` | Rückfall, wenn die Kontextgröße unbekannt ist (z. B. Codex): Wechsel erst, wenn die aktuelle Sitzung mindestens so viele Tokens (inkl. Cache) verbraucht hat. |
+| `freshSession.minContextTokens` | `100000` | Wechsel (und bei einem Neustart nach gesichertem Teilziel: frischer Start statt Fortsetzung der alten Sitzung) erst, wenn der Kontext, den jeder weitere Schritt erneut liest, mindestens so groß ist. Eine frische Sitzung beginnt bei etwa 25 k, ein kleiner Kontext lohnt den Wechsel nicht. |
 | `freshSession.settleSeconds` | `20` | Wartezeit nach `step DONE`, damit ein abschließender Agent noch `result.json` schreiben kann. |
 | `removeHandoffAfterMerge` | `true` | Nach dem Merge einer Aufgabe in den Integrationsbranch wird ihre `.handoff/<ID>.md` dort entfernt (ein zusätzlicher Commit, der Task-Branch behält die Datei). |
 | `importDomainRules` | `[]` | Regeln, die den Arbeitsbereich importierter Tickets erweitern, z. B. `[{"match":"^src/Backend/([^/]+)/","add":["testing/Backend/$1/"]}]`: Für jeden zu `match` passenden Bereich werden die `add`-Pfade (mit `$1`… aus dem Treffer) ergänzt, sofern sie existieren. Hält die vorhandenen Tests eines Moduls im Bereich, damit Agenten nicht nachfragen müssen. |

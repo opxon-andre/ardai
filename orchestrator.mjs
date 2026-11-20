@@ -35,7 +35,7 @@ import { planPhaseTests, phaseTestsEnabled } from './lib/phasetests.mjs';
 import { RUNNABLE, depsDone as dependenciesDone, selectTask as selectPlannedTask, stallInfo, describeStall } from './lib/planning.mjs';
 import { hintsMarkdown, collectHints } from './lib/hints.mjs';
 import { formatLine, listLogs, tailActivity, parseLogName, agentKind } from './lib/activity.mjs';
-import { taskUsage, weeklyLimitHit } from './lib/usage.mjs';
+import { taskUsage, weeklyLimitHit, contextTokensFromLine } from './lib/usage.mjs';
 import { ReportStatistics } from './lib/report-statistics.mjs';
 import { resetUsage, usageSeries } from './lib/usage-history.mjs';
 import { GraphStatistics } from './lib/graph-stats.mjs';
@@ -330,10 +330,16 @@ async function startTask(agent, task) {
   }
   log(`${task.id}: Git-Vorbereitung in ${((performance.now() - gitStarted) / 1000).toFixed(1)} s abgeschlossen.`);
   await refreshCodeGraph(wt);
+  let securedStepAt = 0;
+  try { securedStepAt = Number(JSON.parse(fs.readFileSync(path.join(wt, '.orchestrator-run', 'step-done.json'), 'utf8')).at) || 0; } catch { /* kein Marker */ }
   fs.rmSync(path.join(wt, '.orchestrator-run'), { recursive: true, force: true });
   fs.mkdirSync(path.join(wt, '.orchestrator-run'), { recursive: true });
 
-  const fresh = task.status === 'interrupted' && task.freshSession;
+  // Fortsetzung mit großer alter Sitzung vermeiden: ist das letzte Teilziel gesichert (step DONE, der Marker liegt noch im Worktree,
+  // gelesen vor dem Aufräumen oben) und der Kontext groß, startet die Aufgabe gleich frisch; das Handoff trägt den Stand.
+  const freshOpts = freshSessionOptions();
+  const bigSecured = freshOpts.enabled && task.type !== 'phase-test' && securedStepAt > (task.sessionStartedAt || 0) && (Number(task.contextTokens) || 0) >= freshOpts.minContextTokens;
+  const fresh = task.status === 'interrupted' && (task.freshSession || (bigSecured && task.lastAgent === agent && task.sessions?.[agent]));
   delete task.freshSession;
   const resume = !fresh && task.status === 'interrupted' && task.lastAgent === agent && task.sessions?.[agent];
   const takeover = fresh
@@ -357,6 +363,7 @@ async function startTask(agent, task) {
   const sizeLabel = config.agents[agent].bySize?.[task.size]?.label;
 
   ensureBudget(task);
+  if (!resume) task.contextTokens = 0;
   task.sessionStartedAt = Date.now();
   task.sessionStartTokens = usedTokens(task);
   task.status = 'running';
@@ -381,6 +388,8 @@ async function startTask(agent, task) {
     extraArgs: sizeArgs,
     onEvent: (line) => {
       scheduleReport();
+      const ctx = contextTokensFromLine(line);
+      if (ctx) task.contextTokens = ctx;
       if (verbose) for (const a of formatLine(line, config.agents[agent].kind, git.worktreeRoot)) printActivity(agent, task.id, a);
     },
   });
@@ -818,7 +827,7 @@ function enforceBudgets() {
 // und wird bei jedem Schritt erneut verarbeitet. Der Stand liegt gepusht auf dem Branch, das Handoff trägt die Zusammenfassung.
 function freshSessionOptions() {
   const o = config.freshSession || {};
-  return { enabled: o.enabled !== false, minTokens: Number(o.minTokens ?? 400_000), settleSeconds: Number(o.settleSeconds ?? 20) };
+  return { enabled: o.enabled !== false, minTokens: Number(o.minTokens ?? 400_000), minContextTokens: Number(o.minContextTokens ?? 100_000), settleSeconds: Number(o.settleSeconds ?? 20) };
 }
 function enforceFreshSessions() {
   const opts = freshSessionOptions();
@@ -831,8 +840,11 @@ function enforceFreshSessions() {
     if (!(marker.at > (task.sessionStartedAt || 0)) || Date.now() - marker.at < opts.settleSeconds * 1000) continue;
     if (fs.existsSync(path.join(wt, '.orchestrator-run', 'result.json'))) continue; // Aufgabe schließt gerade ab
     const used = usedTokens(task) - (task.sessionStartTokens || 0);
-    if (used < opts.minTokens) continue;
-    log(`${task.id}: Teilziel gesichert (${fmtTokens(used)} in dieser Sitzung), Wechsel in frische Sitzung.`);
+    // Maßgeblich ist die Kontextgröße (jeder weitere Schritt liest sie erneut), nicht die Summe der bisher gelesenen Tokens:
+    // ein kleiner Kontext (frische Sitzung ca. 25 k) lohnt den Wechsel nicht. Unbekannt (z. B. Codex): Summe wie bisher.
+    const context = Number(task.contextTokens) || 0;
+    if (context ? context < opts.minContextTokens : used < opts.minTokens) continue;
+    log(`${task.id}: Teilziel gesichert (${context ? `Kontext ${fmtTokens(context)}` : `${fmtTokens(used)} in dieser Sitzung`}), Wechsel in frische Sitzung.`);
     freshStops.add(task.id);
     killTree(task.pid);
   }
