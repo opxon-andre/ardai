@@ -55,15 +55,15 @@ test('selection honors scope, owner availability and resume ownership', () => {
   assert.equal(selectTask('codex', [owned], { ...agents, claude: { enabled: false } }), owned);
 });
 
-test('selection ranks resume, phase test, preferred agent and domain with stable ties', () => {
+test('selection ranks resume, preferred agent, domain and plain tasks above phase tests (development first) with stable ties', () => {
   const plain = task('plain');
   const domain = task('domain', { domain: ['tools/scheduler/'] });
   const owner = task('owner', { preferredAgent: 'codex' });
   const phase = task('phase', { type: 'phase-test' });
   const resume = task('resume', { status: 'interrupted' });
-  const tasks = [plain, domain, owner, phase, resume];
+  const tasks = [phase, plain, domain, owner, resume];
   const before = structuredClone(tasks);
-  for (const expected of [resume, phase, owner, domain, plain]) {
+  for (const expected of [phase, plain, domain, owner, resume]) {
     assert.equal(select(tasks.filter((x) => tasks.indexOf(x) <= tasks.indexOf(expected))), expected);
   }
   assert.equal(select([plain, task('tie')]), plain);

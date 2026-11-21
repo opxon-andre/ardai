@@ -80,7 +80,8 @@
     "enabled": true,
     "skipEpics": [],
     "slots": 0,
-    "slotStateDir": ""
+    "slotStateDir": "",
+    "env": {}
   },
   "phaseTestLocalSecrets": null,
   "phaseTestComposeProject": "ardai-phasetest-{project}",

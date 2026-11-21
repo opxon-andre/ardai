@@ -106,3 +106,41 @@ test('Bericht: Kacheln untereinander, Warteschlange sichtbar, Hinweistexte entfe
   assert.doesNotMatch(onlySlots, /class="stack-cards"/);
   assert.match(onlySlots, /In der Warteschlange: 0 Phasentest/);
 });
+
+test('Phasentests: Schalter aus Umgebung, Oberfläche (State) und Config in dieser Rangfolge', async () => {
+  const { phaseTestsControl, phaseTestsEnabled } = await import('../lib/phasetests.mjs');
+  assert.deepEqual(phaseTestsControl({}, {}), { enabled: true, locked: false });
+  assert.deepEqual(phaseTestsControl({ phaseTests: { enabled: false } }, {}), { enabled: false, locked: false });
+  assert.deepEqual(phaseTestsControl({ phaseTests: { enabled: false } }, {}, true), { enabled: true, locked: false }, 'Schalter der Oberfläche vor der Config');
+  assert.deepEqual(phaseTestsControl({}, { ARDAI_PHASE_TESTS: 'off' }, true), { enabled: false, locked: true }, 'Umgebung sperrt den Schalter');
+  assert.equal(phaseTestsEnabled({}, { ARDAI_PHASE_TESTS: 'on' }, false), true);
+  assert.throws(() => phaseTestsControl({}, { ARDAI_PHASE_TESTS: 'vielleicht' }), /on or off/);
+});
+
+test('Phasentests nehmen nur freie Agenten: Entwicklung hat Vorrang, ohne Entwicklungsaufgaben läuft der Phasentest', () => {
+  const agents = { codex: { enabled: true, preferredDomains: [] } };
+  const tasks = [
+    { id: 'PT', type: 'phase-test', epic: 'E1', status: 'ready', domain: ['x/'], dependsOn: [] },
+    { id: 'A', type: 'impl', epic: 'E2', status: 'ready', domain: ['y/'], dependsOn: [] },
+  ];
+  assert.equal(selectTask('codex', tasks, agents)?.id, 'A', 'Entwicklung zuerst');
+  assert.equal(selectTask('codex', [tasks[0]], agents)?.id, 'PT', 'ohne Entwicklung belegt der Phasentest den freien Agenten');
+});
+
+test('Bericht: Schalter in der Kachel; abgeschaltet sind Slot-Liste und Warteschlange eingeklappt; Umgebung sperrt den Schalter', () => {
+  const state = { tasks: [], agents: {}, testResults: [], questions: [] };
+  const slots = [{ index: 1, free: true }, { index: 2, free: true }];
+  const ui = { t: (k) => k, token: 't' };
+  const on = buildReportHtml(state, { ui, phaseSlots: { configured: true, control: { enabled: true, locked: false }, queue: { queued: 2, waitingForSlot: 0 }, slots } });
+  assert.match(on, /data-phasetests-enabled checked/);
+  assert.match(on, /In der Warteschlange: 2 Phasentest/);
+  const off = buildReportHtml(state, { ui, phaseSlots: { configured: true, control: { enabled: false, locked: false }, queue: { queued: 2, waitingForSlot: 0 }, slots } });
+  assert.doesNotMatch(off, /data-phasetests-enabled checked/);
+  assert.match(off, /Phasentests sind abgeschaltet/);
+  assert.doesNotMatch(off, /In der Warteschlange/);
+  assert.doesNotMatch(off, /<table>[^]*Voraussichtlich/);
+  const locked = buildReportHtml(state, { ui, phaseSlots: { configured: false, slots: [], control: { enabled: false, locked: true } } });
+  assert.match(locked, /disabled/);
+  assert.match(locked, /ARDAI_PHASE_TESTS/);
+  assert.doesNotMatch(buildReportHtml(state, { phaseSlots: { configured: true, control: { enabled: true, locked: false }, slots } }), /data-phasetests-enabled/, 'ohne Oberfläche kein Schalter');
+});

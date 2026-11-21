@@ -28,10 +28,10 @@ import { EMBED_SCRIPT, embedCachePath, embedOptions, parseEmbedSummary, describe
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
-import { openBrowser, cliLaunchers, agentNice } from './lib/platform.mjs';
+import { openBrowser, cliLaunchers, agentNice, toLocalPath } from './lib/platform.mjs';
 import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
 import { makeT } from './lib/i18n.mjs';
-import { planPhaseTests, phaseTestsEnabled } from './lib/phasetests.mjs';
+import { planPhaseTests, phaseTestsEnabled, phaseTestsControl } from './lib/phasetests.mjs';
 import { RUNNABLE, depsDone as dependenciesDone, selectTask as selectPlannedTask, stallInfo, describeStall } from './lib/planning.mjs';
 import { hintsMarkdown, collectHints } from './lib/hints.mjs';
 import { formatLine, listLogs, tailActivity, parseLogName, agentKind } from './lib/activity.mjs';
@@ -284,17 +284,32 @@ function block(name, untilMs, reason) {
 // Phasentest-Slots (phaseTests.slots): höchstens so viele Epics testen gleichzeitig. Halter kommen aus dem eigenen State und
 // optional aus Zustandsdateien eines externen Werkzeugs (phaseTests.slotStateDir). Sind alle Slots von anderen Epics belegt,
 // wartet ein Phasentest auf einen freien Slot, statt zu scheitern. Ohne slots (0): keine Wirkung.
+// Verzeichnis des Slot-Zustands: ein relativer Pfad gilt ab dem Projektstamm (gleich unter Windows, WSL und im Container).
+function slotStateDir() {
+  const dir = config.phaseTests?.slotStateDir;
+  return dir ? path.resolve(repoRoot, toLocalPath(expandEnv(dir))) : '';
+}
+// Zusätzliche Umgebung der Phasentest-Läufe (phaseTests.env); {slotStateDir} wird durch das aufgelöste Verzeichnis ersetzt.
+function phaseTestEnv() {
+  const extra = config.phaseTests?.env;
+  if (!extra || typeof extra !== 'object') return null;
+  const dir = slotStateDir();
+  if (dir) fs.mkdirSync(dir, { recursive: true }); // sonst legt Docker den Ordner beim Bind-Mount als root an
+  return Object.fromEntries(Object.entries(extra).map(([name, value]) => [name, expandEnv(String(value)).replaceAll('{slotStateDir}', dir)]));
+}
 function phaseSlots() {
   const cfg = config.phaseTests || {};
-  const options = slotOptions({ ...cfg, slotStateDir: cfg.slotStateDir ? expandEnv(cfg.slotStateDir) : '' });
-  if (!options.slots) return { configured: false, slots: [], options };
+  const options = slotOptions({ ...cfg, slotStateDir: slotStateDir() });
+  const control = phaseTestsControl(config, process.env, state.phaseTestsEnabled);
+  if (!options.slots) return { configured: false, slots: [], options, control, queue: queueInfo(options, { tasks: state.tasks }) };
   const external = readExternalHolders(options);
-  return { configured: true, options, external, queue: queueInfo(options, { tasks: state.tasks, external }), slots: slotOccupancy(options, { tasks: state.tasks, external, etaMinutesPerTest: cfg.maxRunMinutes || 60 }) };
+  return { configured: true, options, control, external, queue: queueInfo(options, { tasks: state.tasks, external }), slots: slotOccupancy(options, { tasks: state.tasks, external, etaMinutesPerTest: cfg.maxRunMinutes || 60 }) };
 }
 const slotWaitLogged = new Map();
 function phaseTestSlotFree(task) {
   if (task.type !== 'phase-test') return true;
   const info = phaseSlots();
+  if (!info.control.enabled) return false; // abgeschaltet: Phasentests starten nicht, auch bereits eingeplante nicht
   if (!info.configured || slotAvailableFor(task.epic, info.options, { tasks: state.tasks, external: info.external })) return true;
   if (Date.now() - (slotWaitLogged.get(task.epic) || 0) > 10 * 60_000) {
     slotWaitLogged.set(task.epic, Date.now());
@@ -378,7 +393,7 @@ async function startTask(agent, task) {
   const run = new AgentRun({
     pushSteps: config.pushSteps,
     name: agent,
-    agentCfg: agentCfgFor(agent),
+    agentCfg: isPhaseTest && phaseTestEnv() ? { ...agentCfgFor(agent), env: { ...(config.agents[agent].env || {}), ...phaseTestEnv() } } : agentCfgFor(agent),
     cwd: wt,
     prompt,
     resumeSessionId: resume ? task.sessions[agent] : null,
@@ -930,7 +945,7 @@ function refreshArchive() {
 // Wenn alle Umsetzungsaufgaben eines Epics fertig sind, folgt der gebündelte
 // Playwright-/Container-Test als eigene Aufgabe.
 function ensurePhaseTests() {
-  if (!phaseTestsEnabled(config)) return; // ohne Docker nicht einplanen: die Aufgaben würden nur scheitern
+  if (!phaseTestsEnabled(config, process.env, state.phaseTestsEnabled)) return; // ohne Docker nicht einplanen: die Aufgaben würden nur scheitern
   for (const phaseTest of planPhaseTests(state.tasks, { skipEpics: config.phaseTests?.skipEpics, runtimeDomains: config.phaseTests?.runtimeDomains, doneStatus: DONE })) {
     state.tasks.push(phaseTest);
     log(`Phasentest ${phaseTest.id} eingeplant`);
@@ -957,7 +972,7 @@ function runnerAlive() {
 // beim nächsten Speichern überschreiben. Ohne laufenden Prozess wirken sie direkt.
 // Reine Einstellungen ohne Wartezeit: werden auch dann sofort übernommen, wenn der Takt gerade lange beschäftigt ist
 // (z. B. beim Vorbereiten einer Aufgabe: Git-Fetch, Code-Graph). Sonst springen Schalter und Schieberegler in der Oberfläche zurück.
-const INSTANT_COMMANDS = new Set(['weekly-limit', 'overage', 'agent-enabled']);
+const INSTANT_COMMANDS = new Set(['weekly-limit', 'overage', 'agent-enabled', 'phasetests-enabled']);
 
 async function processInbox({ only = null } = {}) {
   if (!fs.existsSync(inboxFile)) return;
@@ -1170,6 +1185,13 @@ ${formatReport(report)}`;
     if (typeof value !== 'boolean' && !['on', 'off'].includes(value)) throw new Error('Agent: on oder off angeben.');
     state.agents[name].enabled = value === true || value === 'on';
     return t('agent.set', { agent: name, state: t(state.agents[name].enabled ? 'ui.on' : 'ui.off') });
+  }
+  if (cmd === 'phasetests-enabled') {
+    const [value] = args;
+    if (typeof value !== 'boolean' && !['on', 'off'].includes(value)) throw new Error('Phasentests: on oder off angeben.');
+    if (phaseTestsControl(config, process.env).locked) throw new Error('Phasentests sind durch ARDAI_PHASE_TESTS festgelegt und hier nicht änderbar.');
+    state.phaseTestsEnabled = value === true || value === 'on';
+    return `Phasentests: ${state.phaseTestsEnabled ? 'an' : 'aus'}.`;
   }
   if (cmd === 'weekly-limit') {
     const [family, value] = args;
@@ -2077,8 +2099,9 @@ Gegenstelle gesperrt: ${result.remoteReleased.join(', ')}` : ''}`;
         if (action === 'clean' && body.confirm !== 'CLEAN') throw new Error('Bestätigung fehlt.');
         return sendOrApply('bulk', [action, body.tasks]);
       }
-      const args = action === 'answer'  ? [body.id, body.text] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : action === 'start' ? [body.task, ...(body.withDeps ? ['--with-deps'] : [])] : action === 'triage-accept' ? [body.task, body.option] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
+      const args = action === 'answer'  ? [body.id, body.text] : action === 'phasetests-enabled' ? [body.enabled] : action === 'work' ? [body] : action === 'usage-reset' ? [body.family] : action === 'weekly-limit' ? [body.family, body.percent] : ['overage', 'agent-enabled'].includes(action) ? [body.agent, body.enabled] : action === 'archive' && body.tasks !== undefined ? body.tasks : action === 'retry' ? [body.task, '--force'] : action === 'start' ? [body.task, ...(body.withDeps ? ['--with-deps'] : [])] : action === 'triage-accept' ? [body.task, body.option] : [body.task]; // Klick in der Oberfläche = bewusste Entscheidung des Menschen
       if (action === 'usage-reset' && !Object.values(config.agents).some((a) => a.kind === body.family)) throw new Error('Unbekannte Agentenfamilie.');
+      if (action === 'phasetests-enabled' && typeof body.enabled !== 'boolean') throw new Error('Ungültiger Schalterzustand.');
       if (action === 'agent-enabled' && (!Object.hasOwn(config.agents, body.agent) || typeof body.enabled !== 'boolean')) throw new Error('Ungültiger Agent oder Schalterzustand.');
       if (action === 'archive' && (!Array.isArray(args) || !args.length || args.some((id) => typeof id !== 'string' || !id.trim()))) throw new Error('Mindestens eine Aufgaben-ID angeben.');
       if (action === 'clean' && body.confirm !== body.task) throw new Error('Bestätigung fehlt.');
