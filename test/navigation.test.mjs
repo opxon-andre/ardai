@@ -5,6 +5,7 @@ import { buildHelpHtml } from '../lib/help.mjs';
 import { buildRequirementsHtml } from '../lib/requirements-ui.mjs';
 import { buildInstancesHtml } from '../lib/instances-ui.mjs';
 import { buildSettingsHtml } from '../lib/settings-ui.mjs';
+import { buildChatHtml } from '../lib/chat-ui.mjs';
 import { makeT } from '../lib/i18n.mjs';
 
 test('all pages share authenticated navigation with exactly one active page and the same project context', () => {
@@ -14,6 +15,7 @@ test('all pages share authenticated navigation with exactly one active page and 
     ['./', buildReportHtml({}, { currentProject: project, projects: [project], ui: { token, t: makeT('de') } })],
     ['requirements', buildRequirementsHtml(options)],
     ['settings', buildSettingsHtml(options)],
+    ['chat', buildChatHtml(options)],
     ['instances', buildInstancesHtml(options)],
     ['help', buildHelpHtml(options)],
   ];

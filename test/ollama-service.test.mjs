@@ -65,7 +65,7 @@ test('settings file round trip and description for the page', async () => {
   const probe = createProbe({ fetchImpl: fakeFetch({ '/api/tags': tags }) });
   const info = await describeOllama({ config, settings: readSettings(dir), env: {}, probe });
   assert.equal(info.reachable, true);
-  assert.deepEqual(info.tasks.map((t) => [t.name, t.available]), [['triage', true], ['polish', false]]);
+  assert.deepEqual(info.tasks.map((t) => [t.name, t.available]), [['triage', true], ['polish', false], ['chat', true]]);
 });
 
 test('triage sends keep_alive and the settings page is escaped', async () => {

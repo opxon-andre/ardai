@@ -23,6 +23,9 @@ import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/j
 import { createTriage, duplicatesOf, autoEligible } from './lib/triage.mjs';
 import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama } from './lib/ollama-service.mjs';
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
+import { createChat } from './lib/chat.mjs';
+import { buildChatTools, chatSystemPrompt } from './lib/chat-tools.mjs';
+import { buildChatHtml } from './lib/chat-ui.mjs';
 import { notifyOptions, shouldNotify, stallKey, sendWebhook } from './lib/notify.mjs';
 import { slotOptions, readExternalHolders, slotOccupancy, slotAvailableFor, queueInfo } from './lib/phasetest-slots.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
@@ -735,6 +738,33 @@ const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 // Einstellungen (Oberfläche) und Erreichbarkeit/Modellprüfung: fehlt Ollama oder das Modell, bleibt die Frage wie bisher offen.
 const ollamaProbe = createProbe();
 const ollamaEffective = () => effectiveOllama(config, readSettings(runtimeDir));
+// Chat mit Ollama (Reiter "Chat"): feste Werkzeugliste, schreibende Aktionen nur nach Klick. Die Aktionen laufen über dieselben
+// Befehle wie die Knöpfe der Oberfläche (uiAction).
+let uiAction = null;
+let chatJira;
+const chatPlan = async () => {
+  const eff = ollamaEffective();
+  return resolveTask(eff, 'chat', eff.enabled && eff.tasks.chat.enabled ? await ollamaProbe(eff.url) : null);
+};
+const chatVisible = () => {
+  const eff = ollamaEffective();
+  return Boolean(eff.enabled && eff.tasks.chat.enabled && resolveTask(eff, 'chat', ollamaProbe.peek(eff.url)).available);
+};
+const chat = createChat({
+  plan: chatPlan,
+  system: () => chatSystemPrompt({ language: config.language, projectName: path.basename(repoRoot), jiraBaseUrl: config.jiraBaseUrl }),
+  tools: buildChatTools({
+    tasks: () => state.tasks, task: (id) => taskById(id), questions: () => state.questions, get keyPattern() { return KEY_RE; },
+    jira: () => { if (chatJira === undefined) { const auth = config.source ? loadJiraAuth({ config, repoRoot }) : null; chatJira = auth ? new JiraClient({ ...auth, timeoutMs: (config.source.requestTimeoutSeconds || 45) * 1000 }) : null; } return chatJira; },
+    handoff: (id) => {
+      const task = taskById(id), agent = task?.lastAgent || task?.assignedAgent;
+      if (!task || !agent) return '';
+      const file = path.join(git.worktreePath(agent), '.handoff', `${task.id}.md`);
+      return fs.existsSync(file) ? summarizeHandoff(fs.readFileSync(file, 'utf8').replaceAll(String.fromCharCode(13), '').split(String.fromCharCode(10))) : '';
+    },
+    command: async (action, body) => { const result = await uiAction(action, body); return typeof result === 'object' ? result.message : result; },
+  }),
+});
 let triageFn, triageKey = '';
 async function scheduleTriage(q, task) {
   if (!q.blocking) return;
@@ -2029,6 +2059,8 @@ async function startUi({ open = false } = {}) {
     log,
     page: (token) => uiHtml(token, false),
     instances: (token) => buildInstancesHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
+    chatVisible,
+    chat: (token) => buildChatHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     settings: (token) => buildSettingsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     requirements: (token) => buildRequirementsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     help: (token) => buildHelpHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
@@ -2039,12 +2071,19 @@ async function startUi({ open = false } = {}) {
         if (fresh.error) throw new Error('Verbrauchsdaten derzeit nicht verfügbar.');
         return usageSeries(historyFile, params.get('range') || 'day');
       }
+      if (action === 'chat') {
+        const current = await chatPlan();
+        return { ...chat.state(params.get('cid') || ''), available: current.available, reason: current.reason, model: current.model };
+      }
       if (action === 'ollama') return describeOllama({ config, settings: readSettings(runtimeDir), probe: ollamaProbe, refresh: params.get('refresh') === '1' });
       if (action === 'drafts') return draftOverview();
       if (action === 'instances') return instancesOverview({ refresh: params.get('refresh') === '1' });
       return { id: projectIdentity(repoRoot), name: path.basename(repoRoot) };
     },
-    onAction: async (action, body) => {
+    onAction: uiAction = async (action, body) => {
+      if (action === 'chat-send') return chat.send(body.cid, body.text) && 'Gesendet.';
+      if (action === 'chat-confirm') { await chat.confirm(body.cid, String(body.id), body.approve === true); return body.approve === true ? 'Ausgeführt.' : 'Verworfen.'; }
+      if (action === 'chat-reset') { chat.reset(body.cid); return 'Zurückgesetzt.'; }
       if (action === 'draft') {
         if (!Array.isArray(body.args) || body.args.some((a) => typeof a !== 'string')) throw new Error('args: Liste von Zeichenketten erwartet.');
         return runDraft(body.args);
