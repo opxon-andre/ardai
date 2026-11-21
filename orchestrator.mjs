@@ -21,6 +21,8 @@ import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/jira-import.mjs';
 import { createTriage, duplicatesOf, autoEligible } from './lib/triage.mjs';
+import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama } from './lib/ollama-service.mjs';
+import { buildSettingsHtml } from './lib/settings-ui.mjs';
 import { notifyOptions, shouldNotify, stallKey, sendWebhook } from './lib/notify.mjs';
 import { slotOptions, readExternalHolders, slotOccupancy, slotAvailableFor, queueInfo } from './lib/phasetest-slots.mjs';
 import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-start.mjs';
@@ -730,14 +732,20 @@ function retryOrFail(task, reason) {
 const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 // Vorentscheidung blockierender Fragen mit Ollama (ollama.triage.enabled): nur Vorschläge in der Oberfläche, asynchron mit
 // Zeitlimit; ohne Ollama oder bei jedem Fehler bleibt alles wie bisher. Gleichartige Fragen derselben Aufgabe werden gebündelt.
-let triageFn;
-function scheduleTriage(q, task) {
+// Einstellungen (Oberfläche) und Erreichbarkeit/Modellprüfung: fehlt Ollama oder das Modell, bleibt die Frage wie bisher offen.
+const ollamaProbe = createProbe();
+const ollamaEffective = () => effectiveOllama(config, readSettings(runtimeDir));
+let triageFn, triageKey = '';
+async function scheduleTriage(q, task) {
   if (!q.blocking) return;
   const duplicates = duplicatesOf(q, state.questions);
   if (duplicates.length) { q.duplicateOf = duplicates[0]; return; }
   const o = config.ollama || {};
-  if (triageFn === undefined) triageFn = createTriage({ ...(o.triage || {}), url: o.url, enabled: Boolean(o.enabled && o.triage?.enabled) });
-  if (!triageFn) return;
+  const eff = ollamaEffective();
+  const plan = resolveTask(eff, 'triage', eff.enabled && eff.tasks.triage.enabled ? await ollamaProbe(eff.url) : null);
+  if (!plan.available) return;
+  const key = JSON.stringify([plan.url, plan.model, plan.keepAlive, plan.timeoutSeconds]);
+  if (key !== triageKey) { triageKey = key; triageFn = createTriage({ ...(o.triage || {}), url: plan.url, model: plan.model, timeoutSeconds: plan.timeoutSeconds, keepAlive: plan.keepAlive, enabled: true }); }
   triageFn({ question: q, task, rules: protocolAddendum(repoRoot, brand, config.protocolAddendum) || '', softDomains: softDomains() })
     .then((result) => {
       const live = state.questions.find((x) => x.id === q.id);
@@ -2021,6 +2029,7 @@ async function startUi({ open = false } = {}) {
     log,
     page: (token) => uiHtml(token, false),
     instances: (token) => buildInstancesHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
+    settings: (token) => buildSettingsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     requirements: (token) => buildRequirementsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     help: (token) => buildHelpHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     fragment: (token) => uiHtml(token, true),
@@ -2030,6 +2039,7 @@ async function startUi({ open = false } = {}) {
         if (fresh.error) throw new Error('Verbrauchsdaten derzeit nicht verfügbar.');
         return usageSeries(historyFile, params.get('range') || 'day');
       }
+      if (action === 'ollama') return describeOllama({ config, settings: readSettings(runtimeDir), probe: ollamaProbe, refresh: params.get('refresh') === '1' });
       if (action === 'drafts') return draftOverview();
       if (action === 'instances') return instancesOverview({ refresh: params.get('refresh') === '1' });
       return { id: projectIdentity(repoRoot), name: path.basename(repoRoot) };
@@ -2038,6 +2048,13 @@ async function startUi({ open = false } = {}) {
       if (action === 'draft') {
         if (!Array.isArray(body.args) || body.args.some((a) => typeof a !== 'string')) throw new Error('args: Liste von Zeichenketten erwartet.');
         return runDraft(body.args);
+      }
+      if (action === 'ollama-settings') {
+        const next = sanitizeSettings(body);
+        const current = readSettings(runtimeDir);
+        writeSettings(runtimeDir, { ...current, ...next, tasks: { ...(current.tasks || {}), ...(next.tasks || {}) } });
+        triageKey = ''; // neue Einstellungen gelten für die nächste Frage
+        return 'Ollama-Einstellungen gespeichert.';
       }
       if (action === 'instance-probe') {
         const result = await refreshProbe(instanceById(String(body.id)).url);
