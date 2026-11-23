@@ -63,3 +63,47 @@ test('Berichtslinks sind relativ mit Token und funktionieren unabhängig von der
   assert.match(html, /href="reports\/semgrep-report\.html\?t=tok%20en"/);
   assert.doesNotMatch(buildReportHtml({ agents: {} }, { quality: q, fragmentOnly: true }), /semgrep-report\.html/);
 });
+
+test('submitted summary: stored without project file links, shown with its source, newer of file and submission wins', async () => {
+  const { prepareSubmission, writeSubmittedQuality, readQuality } = await import('../lib/quality.mjs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ardai-q-'));
+  try {
+    const submitted = path.join(dir, 'quality-submitted.json'), projectFile = path.join(dir, 'summary.json');
+    const input = raw();
+    input.components[0].detail_url = 'https://sonar.example.test/dashboard?id=gw';
+    const sub = prepareSubmission(input, { source: 'analyze.ps1', now: () => Date.parse('2026-11-23T14:00:00Z') });
+    assert.equal(sub.components, 2);
+    assert.equal(sub.summary.report_url, '', 'file:// links are dropped');
+    assert.equal(sub.summary.components[0].detail_url, 'https://sonar.example.test/dashboard?id=gw');
+    assert.equal(sub.summary.components[1].detail_url, '');
+    assert.equal(raw().components[0].detail_url !== '', true, 'the input object is not modified');
+    assert.throws(() => prepareSubmission({ schema: 1, components: [] }), /Ungültige Zusammenfassung/);
+    assert.throws(() => prepareSubmission({ schema: 1, components: [{ name: 'x'.repeat(10), junk: 'y'.repeat(250_000) }] }), /zu groß/);
+    // nur eine Übermittlung vorhanden, Projektdatei nicht konfiguriert: Kachel erscheint
+    writeSubmittedQuality(submitted, sub);
+    const only = readQuality(null, submitted);
+    assert.equal(only.via, 'mcp');
+    assert.equal(only.source, 'analyze.ps1');
+    assert.equal(only.components.length, 2);
+    // Projektdatei jünger als die Übermittlung: Datei gewinnt; älter: Übermittlung gewinnt
+    fs.writeFileSync(projectFile, JSON.stringify(raw()));
+    fs.utimesSync(projectFile, new Date('2026-11-24T00:00:00Z'), new Date('2026-11-24T00:00:00Z'));
+    assert.equal(readQuality(projectFile, submitted).via, undefined, 'newer project file wins');
+    fs.utimesSync(projectFile, new Date('2026-11-01T00:00:00Z'), new Date('2026-11-01T00:00:00Z'));
+    assert.equal(readQuality(projectFile, submitted).via, 'mcp', 'newer submission wins');
+    // ohne Übermittlung bleibt alles wie bisher
+    assert.deepEqual(readQuality('does-not-exist.json', path.join(dir, 'none.json')), { empty: true });
+    assert.equal(readQuality(null, path.join(dir, 'none.json')), null);
+    // beschädigte Ablage wird ignoriert
+    fs.writeFileSync(submitted, '{kaputt');
+    assert.equal(readQuality(null, submitted), null);
+    // Anzeige: Herkunft, nichts Fremdes ungeschützt, Hinweis bei altem Stand
+    const html = buildReportHtml({ agents: {} }, { quality: { ...only, source: 'a<b>' }, fragmentOnly: true });
+    assert.match(html, /übermittelt per MCP am/);
+    assert.match(html, /von a&lt;b&gt;/);
+    assert.match(html, /älter als 7 Tage/, 'generated_at 2026-10-24 is older than seven days');
+    assert.doesNotMatch(buildReportHtml({ agents: {} }, { quality: normalizeQualitySummary({ ...raw(), generated_at: new Date().toISOString() }), fragmentOnly: true }), /älter als 7 Tage/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

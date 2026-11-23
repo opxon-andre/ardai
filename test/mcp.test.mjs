@@ -27,7 +27,7 @@ function fakeApi() {
   const rec = (name, result = `ok:${name}`) => async (...args) => { calls.push([name, ...args]); return typeof result === 'function' ? result(...args) : result; };
   return { calls, api: {
     runDraft: rec('runDraft'), overview: async () => [{ id: 'DRAFT-1', title: 'T', status: 'reviewed', mode: 'adhoc', epic: null, estimate: { size: 'S' }, domain: ['a/'], gaps: [], fit: { ok: true }, jobActive: false, chat: ['SECRET-CHAT'] }],
-    getDraft: async () => ({ domain: ['old/', 'keep/'] }), status: rec('status', { runner: true }), mainAhead: rec('mainAhead'), mergeMain: rec('mergeMain'), work: rec('work'), task: rec('task'),
+    getDraft: async () => ({ domain: ['old/', 'keep/'] }), status: rec('status', { runner: true }), mainAhead: rec('mainAhead'), mergeMain: rec('mergeMain'), work: rec('work'), task: rec('task'), qualitySubmit: rec('qualitySubmit'),
   } };
 }
 
@@ -256,5 +256,22 @@ test('a new client learns what ardai does: instructions on connect and ardai_gui
     for (const mentioned of new Set(`${whole}\n${INSTRUCTIONS}`.match(/ardai_[a-z_]+/g))) assert.ok(names.has(mentioned), `Anleitung nennt unbekanntes Werkzeug ${mentioned}`);
     for (const topic of guideTopics()) assert.ok((await callTool(s, 'ardai_guide', { topic })).json.result.content[0].text.length > 100, topic);
     assert.equal((await callTool(s, 'ardai_guide', { topic: 'nope' })).json.error.code, -32602, 'unbekanntes Thema wird vom Schema abgelehnt');
+  } finally { await s.close(); }
+});
+
+test('ardai_quality_submit forwards the summary without confirm, needs one, and is documented for clients', async () => {
+  const s = await setup();
+  try {
+    const summary = { schema: 1, components: [{ name: 'gateway', gate: 'passed' }] };
+    const ok = await callTool(s, 'ardai_quality_submit', { summary, source: 'analyze.ps1' });
+    assert.equal(ok.json.result.isError, false);
+    assert.deepEqual(s.calls.find((c) => c[0] === 'qualitySubmit').slice(1), [summary, 'analyze.ps1']);
+    assert.match((await callTool(s, 'ardai_quality_submit', {})).json.error.message, /missing "summary"/);
+    assert.match((await callTool(s, 'ardai_quality_submit', { summary: 'x' })).json.error.message, /must be object/);
+    const { tools } = (await post(s.port, rpc('tools/list'), { headers: bearer() })).json.result;
+    assert.equal(tools.find((t) => t.name === 'ardai_quality_submit').annotations.destructiveHint, false);
+    const text = (await callTool(s, 'ardai_guide', { topic: 'quality' })).json.result.content[0].text;
+    assert.match(text, /ardai_quality_submit/);
+    assert.match(text, /nicht aus/);
   } finally { await s.close(); }
 });

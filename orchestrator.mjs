@@ -26,6 +26,7 @@ import { buildSettingsHtml } from './lib/settings-ui.mjs';
 import { buildAgentsHtml } from './lib/agents-ui.mjs';
 import { createAgentLogin } from './lib/agent-login.mjs';
 import { INSTRUCTIONS } from './lib/mcp-guide.mjs';
+import { prepareSubmission, writeSubmittedQuality, submittedQualityFile } from './lib/quality.mjs';
 import { createUsageProbe, mergeCapacity } from './lib/usage-probe.mjs';
 import { createChat } from './lib/chat.mjs';
 import { buildChatTools, chatSystemPrompt } from './lib/chat-tools.mjs';
@@ -153,6 +154,7 @@ const reportStatistics = new ReportStatistics({ logDir, historyFile,
   agents: Object.fromEntries(Object.entries(config.agents).map(([name, agent]) => [name, { kind: agent.kind }])),
   codexSessions: [...new Set(Object.values(config.agents).filter((a) => a.kind === 'codex' && a.sessionsDir).map((a) => expandEnv(a.sessionsDir)))],
   qualityFile: config.quality?.summaryFile ? path.resolve(repoRoot, config.quality.summaryFile) : null,
+  qualitySubmittedFile: submittedQualityFile(runtimeDir),
 }, () => { try { renderLiveReport(); } catch { /* next report retries */ } });
 
 // Letzte Schritte jedes laufenden Agenten, gelesen aus seinem aktuellen Log.
@@ -2450,7 +2452,14 @@ function createMcpServer() {
   if (!token) return null;
   let origin = null;
   try { origin = process.env.ARDAI_PUBLIC_URL ? new URL(process.env.ARDAI_PUBLIC_URL).origin : null; } catch { /* durch createAuth gemeldet */ }
-  const api = { runDraft, overview: draftOverview, getDraft: (id) => loadDraft(draftsPath(), id), status: statusSummary, mainAhead: mcpMainAhead, exportState, importState, releaseState, pullBegin, pullEnd, stopRunning,
+  const qualitySubmit = (summary, source) => {
+    const submission = prepareSubmission(summary, { source });
+    writeSubmittedQuality(submittedQualityFile(runtimeDir), submission);
+    reportStatistics.refresh();
+    try { renderLiveReport(); } catch { /* der nächste Bericht liest neu */ }
+    return `Übernommen: ${submission.components} Baustein(e). Die Kachel "Qualität" zeigt den Stand; ardai wertet ihn nicht aus.`;
+  };
+  const api = { qualitySubmit, runDraft, overview: draftOverview, getDraft: (id) => loadDraft(draftsPath(), id), status: statusSummary, mainAhead: mcpMainAhead, exportState, importState, releaseState, pullBegin, pullEnd, stopRunning,
     mergeMain: () => sendOrApply('merge-main', []), work: (src) => workCommand({ keys: src.keys, jql: src.jql, force: src.reimport }), task: (cmd, a) => sendOrApply(cmd, a) };
   return createMcp({ token, tools: buildTools(api), allowedOrigins: origin ? [origin] : [], log, audit: mcpAudit, serverInfo: { name: 'ardai', version: '1.0.0' },
     instructions: INSTRUCTIONS });
