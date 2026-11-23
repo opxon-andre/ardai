@@ -97,3 +97,9 @@ test('page and tile: hint "Zum Login" only for a signed-out agent; page escapes 
   assert.match(out, /href="agents\?t=tok%261"/);
   assert.doesNotMatch(render({ claude: { loggedIn: null } }), /Zum Login/, 'unbekannt zeigt keinen Hinweis');
 });
+
+test('Codex reports its status on stderr; that output counts', async () => {
+  const spawnImpl = () => { const child = fakeChild(); setImmediate(() => { child.stderr.emit('data', 'Logged in using ChatGPT\n'); child.finish(0); }); return child; };
+  const login = createAgentLogin({ agents, spawnImpl });
+  assert.equal((await login.status('codex')).loggedIn, true);
+});

@@ -25,6 +25,7 @@ import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createP
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
 import { buildAgentsHtml } from './lib/agents-ui.mjs';
 import { createAgentLogin } from './lib/agent-login.mjs';
+import { createUsageProbe, mergeCapacity } from './lib/usage-probe.mjs';
 import { createChat } from './lib/chat.mjs';
 import { buildChatTools, chatSystemPrompt } from './lib/chat-tools.mjs';
 import { buildChatHtml } from './lib/chat-ui.mjs';
@@ -199,7 +200,7 @@ function reportData() {
   const overage = Object.fromEntries(Object.keys(config.agents).map((n) => [n, agentCfgFor(n).allowOverage]));
   const registered = projectList();
   const currentProject = registered.find((p) => p.id === project.projectId) || { id: project.projectId, name: path.basename(repoRoot), root: repoRoot };
-  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), phaseSlots: phaseSlots(), overage, weeklyLimits: state.weeklyLimit || {}, agentLogin: agentLogin.snapshot() };
+  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), phaseSlots: phaseSlots(), overage, weeklyLimits: state.weeklyLimit || {}, agentLogin: agentLogin.snapshot(), capacity: capacityNow(), capacityErrors: usageProbe.errors() };
 }
 
 function renderLiveReport() {
@@ -253,7 +254,7 @@ function weeklyLimitReached(name) {
   const kind = config.agents[name]?.kind;
   const limit = state.weeklyLimit?.[kind];
   if (!kind || !(limit > 0 && limit < 100)) return false;
-  return weeklyLimitHit(reportStatistics.snapshot().capacity?.[kind], limit);
+  return weeklyLimitHit(capacityNow()?.[kind], limit);
 }
 
 function isAvailable(name) {
@@ -741,6 +742,10 @@ const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 const ollamaProbe = createProbe();
 // Anmeldung der Agenten über die Weboberfläche (Einstellungen > Anmeldung); der Status steht auch in den Kacheln der Steuerungsseite.
 const agentLogin = createAgentLogin({ agents: () => Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])) });
+// Budget-Stand alle 10 Minuten auch im Leerlauf (Nutzungsseiten der Anbieter, ohne Tokenverbrauch); Logwerte bleiben der Rückfall.
+const usageProbe = createUsageProbe({ agents: () => Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])), loggedIn: (kind) => agentLogin.snapshot()[kind]?.loggedIn });
+usageProbe.start();
+const capacityNow = () => mergeCapacity(reportStatistics.snapshot().capacity, usageProbe.capacity());
 const ollamaEffective = () => effectiveOllama(config, readSettings(runtimeDir));
 // Chat mit Ollama (Reiter "Chat"): feste Werkzeugliste, schreibende Aktionen nur nach Klick. Die Aktionen laufen über dieselben
 // Befehle wie die Knöpfe der Oberfläche (uiAction).
@@ -2080,7 +2085,7 @@ async function startUi({ open = false } = {}) {
         const current = await chatPlan();
         return { ...chat.state(params.get('cid') || ''), available: current.available, reason: current.reason, model: current.model };
       }
-      if (action === 'agent-login') { if (params.get('refresh') === '1') await agentLogin.refresh(); return agentLogin.snapshot(); }
+      if (action === 'agent-login') { if (params.get('refresh') === '1') { await agentLogin.refresh(); await usageProbe.refresh(); } return agentLogin.snapshot(); }
       if (action === 'ollama') return describeOllama({ config, settings: readSettings(runtimeDir), probe: ollamaProbe, refresh: params.get('refresh') === '1' });
       if (action === 'drafts') return draftOverview();
       if (action === 'instances') return instancesOverview({ refresh: params.get('refresh') === '1' });
