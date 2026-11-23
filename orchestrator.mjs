@@ -23,6 +23,8 @@ import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/j
 import { createTriage, duplicatesOf, autoEligible } from './lib/triage.mjs';
 import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama } from './lib/ollama-service.mjs';
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
+import { buildAgentsHtml } from './lib/agents-ui.mjs';
+import { createAgentLogin } from './lib/agent-login.mjs';
 import { createChat } from './lib/chat.mjs';
 import { buildChatTools, chatSystemPrompt } from './lib/chat-tools.mjs';
 import { buildChatHtml } from './lib/chat-ui.mjs';
@@ -197,7 +199,7 @@ function reportData() {
   const overage = Object.fromEntries(Object.keys(config.agents).map((n) => [n, agentCfgFor(n).allowOverage]));
   const registered = projectList();
   const currentProject = registered.find((p) => p.id === project.projectId) || { id: project.projectId, name: path.basename(repoRoot), root: repoRoot };
-  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), phaseSlots: phaseSlots(), overage, weeklyLimits: state.weeklyLimit || {} };
+  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), phaseSlots: phaseSlots(), overage, weeklyLimits: state.weeklyLimit || {}, agentLogin: agentLogin.snapshot() };
 }
 
 function renderLiveReport() {
@@ -737,6 +739,8 @@ const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 // Zeitlimit; ohne Ollama oder bei jedem Fehler bleibt alles wie bisher. Gleichartige Fragen derselben Aufgabe werden gebündelt.
 // Einstellungen (Oberfläche) und Erreichbarkeit/Modellprüfung: fehlt Ollama oder das Modell, bleibt die Frage wie bisher offen.
 const ollamaProbe = createProbe();
+// Anmeldung der Agenten über die Weboberfläche (Einstellungen > Anmeldung); der Status steht auch in den Kacheln der Steuerungsseite.
+const agentLogin = createAgentLogin({ agents: () => Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])) });
 const ollamaEffective = () => effectiveOllama(config, readSettings(runtimeDir));
 // Chat mit Ollama (Reiter "Chat"): feste Werkzeugliste, schreibende Aktionen nur nach Klick. Die Aktionen laufen über dieselben
 // Befehle wie die Knöpfe der Oberfläche (uiAction).
@@ -2058,6 +2062,7 @@ async function startUi({ open = false } = {}) {
     t,
     log,
     page: (token) => uiHtml(token, false),
+    agents: (token) => buildAgentsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     instances: (token) => buildInstancesHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     chatVisible,
     chat: (token) => buildChatHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
@@ -2075,12 +2080,16 @@ async function startUi({ open = false } = {}) {
         const current = await chatPlan();
         return { ...chat.state(params.get('cid') || ''), available: current.available, reason: current.reason, model: current.model };
       }
+      if (action === 'agent-login') { if (params.get('refresh') === '1') await agentLogin.refresh(); return agentLogin.snapshot(); }
       if (action === 'ollama') return describeOllama({ config, settings: readSettings(runtimeDir), probe: ollamaProbe, refresh: params.get('refresh') === '1' });
       if (action === 'drafts') return draftOverview();
       if (action === 'instances') return instancesOverview({ refresh: params.get('refresh') === '1' });
       return { id: projectIdentity(repoRoot), name: path.basename(repoRoot) };
     },
     onAction: uiAction = async (action, body) => {
+      if (action === 'agent-login-start') { agentLogin.start(String(body.kind)); return 'Anmeldung gestartet.'; }
+      if (action === 'agent-login-code') { agentLogin.submit(String(body.kind), body.code); return 'Code gesendet.'; }
+      if (action === 'agent-login-cancel') { agentLogin.cancel(String(body.kind)); return 'Abgebrochen.'; }
       if (action === 'chat-send') return chat.send(body.cid, body.text) && 'Gesendet.';
       if (action === 'chat-confirm') { await chat.confirm(body.cid, String(body.id), body.approve === true); return body.approve === true ? 'Ausgeführt.' : 'Verworfen.'; }
       if (action === 'chat-reset') { chat.reset(body.cid); return 'Zurückgesetzt.'; }

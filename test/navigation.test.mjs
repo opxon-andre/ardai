@@ -6,6 +6,7 @@ import { buildRequirementsHtml } from '../lib/requirements-ui.mjs';
 import { buildInstancesHtml } from '../lib/instances-ui.mjs';
 import { buildSettingsHtml } from '../lib/settings-ui.mjs';
 import { buildChatHtml } from '../lib/chat-ui.mjs';
+import { buildAgentsHtml } from '../lib/agents-ui.mjs';
 import { makeT } from '../lib/i18n.mjs';
 
 test('all pages share authenticated navigation with exactly one active page and the same project context', () => {
@@ -16,6 +17,7 @@ test('all pages share authenticated navigation with exactly one active page and 
     ['requirements', buildRequirementsHtml(options)],
     ['settings', buildSettingsHtml(options)],
     ['chat', buildChatHtml(options)],
+    ['agents', buildAgentsHtml(options)],
     ['instances', buildInstancesHtml(options)],
     ['help', buildHelpHtml(options)],
   ];
@@ -28,7 +30,7 @@ test('all pages share authenticated navigation with exactly one active page and 
       assert.ok(nav.includes(`href="${path}?t=${encodeURIComponent(token)}"`));
     }
     // Unterseiten von "Einstellungen" teilen sich den Hauptreiter und haben einen eigenen Unterpunkt.
-    const main = activePath === 'instances' ? 'settings' : activePath;
+    const main = ['instances', 'agents'].includes(activePath) ? 'settings' : activePath;
     assert.ok(nav.includes(`href="${main}?t=${encodeURIComponent(token)}" aria-current="page"`));
     if (main === 'settings') {
       const start = html.indexOf('<nav class="sub-nav"');
