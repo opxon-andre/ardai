@@ -241,3 +241,20 @@ test('X-Forwarded-For is recorded separately as unverified', async () => {
     assert.notEqual(events[0].source, '203.0.113.7');
   } finally { await s.close(); }
 });
+
+test('a new client learns what ardai does: instructions on connect and ardai_guide, both consistent with the real tools', async () => {
+  const { INSTRUCTIONS, guideTopics } = await import('../lib/mcp-guide.mjs');
+  const s = await setup({ instructions: INSTRUCTIONS });
+  try {
+    const init = (await post(s.port, rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } }), { headers: bearer() })).json.result;
+    assert.match(init.instructions, /ardai_status/);
+    assert.match(init.instructions, /confirm=true/);
+    const { tools } = (await post(s.port, rpc('tools/list'), { headers: bearer() })).json.result;
+    const names = new Set(tools.map((t) => t.name));
+    const whole = (await callTool(s, 'ardai_guide', {})).json.result.content[0].text;
+    // Anleitung und Kurztext dürfen nur Werkzeuge nennen, die es gibt (sonst veraltet sie unbemerkt).
+    for (const mentioned of new Set(`${whole}\n${INSTRUCTIONS}`.match(/ardai_[a-z_]+/g))) assert.ok(names.has(mentioned), `Anleitung nennt unbekanntes Werkzeug ${mentioned}`);
+    for (const topic of guideTopics()) assert.ok((await callTool(s, 'ardai_guide', { topic })).json.result.content[0].text.length > 100, topic);
+    assert.equal((await callTool(s, 'ardai_guide', { topic: 'nope' })).json.error.code, -32602, 'unbekanntes Thema wird vom Schema abgelehnt');
+  } finally { await s.close(); }
+});

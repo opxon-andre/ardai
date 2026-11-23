@@ -25,6 +25,7 @@ import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createP
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
 import { buildAgentsHtml } from './lib/agents-ui.mjs';
 import { createAgentLogin } from './lib/agent-login.mjs';
+import { INSTRUCTIONS } from './lib/mcp-guide.mjs';
 import { createUsageProbe, mergeCapacity } from './lib/usage-probe.mjs';
 import { createChat } from './lib/chat.mjs';
 import { buildChatTools, chatSystemPrompt } from './lib/chat-tools.mjs';
@@ -2452,7 +2453,7 @@ function createMcpServer() {
   const api = { runDraft, overview: draftOverview, getDraft: (id) => loadDraft(draftsPath(), id), status: statusSummary, mainAhead: mcpMainAhead, exportState, importState, releaseState, pullBegin, pullEnd, stopRunning,
     mergeMain: () => sendOrApply('merge-main', []), work: (src) => workCommand({ keys: src.keys, jql: src.jql, force: src.reimport }), task: (cmd, a) => sendOrApply(cmd, a) };
   return createMcp({ token, tools: buildTools(api), allowedOrigins: origin ? [origin] : [], log, audit: mcpAudit, serverInfo: { name: 'ardai', version: '1.0.0' },
-    instructions: 'ardai orchestriert Coding-Agenten (Claude, Codex) in eigenen Git-Branches und erfasst Anforderungen als Ticket-Entwürfe (Chat, Verfeinerung, Codex-Review, Freigabe, Übergabe an Jira). Werkzeuge mit Wirkung nach außen verlangen confirm=true erst nach ausdrücklicher Bestätigung des Menschen.' });
+    instructions: INSTRUCTIONS });
 }
 
 // ardai merge-main: main bewusst in den Integrationsbranch mergen (nie automatisch).
