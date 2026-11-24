@@ -22,7 +22,7 @@ RUN python3 -m venv /opt/code-review-graph \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 WORKDIR /opt/ardai
-COPY package.json config.json brand.json orchestrator.mjs LICENSE AGENT_PROTOCOL.md ./
+COPY package.json config.json brand.json orchestrator.mjs central.mjs LICENSE AGENT_PROTOCOL.md ./
 COPY lib/ ./lib/
 COPY assets/ ./assets/
 COPY hooks/ ./hooks/

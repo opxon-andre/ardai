@@ -4,6 +4,7 @@
 !config.json
 !brand.json
 !orchestrator.mjs
+!central.mjs
 !LICENSE
 !AGENT_PROTOCOL.md
 !lib/
