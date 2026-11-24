@@ -151,3 +151,43 @@ test('center and worker pages render safely and the center needs no worker navig
   assert.match(buildCenterHtml({ token, view: 'workers' }), /id="pair"/);
   assert.match(buildCloudHtml({ token }), /deploy\/central/);
 });
+
+test('commands: long poll delivers at once, worker runs only known commands and acknowledges, disconnect works, stale commands expire', async () => {
+  let t = 1_000_000; const registry = createRegistry({ now: () => t }); const center = await startCenter(registry);
+  const dir = tmp(); const ran = [];
+  const link = createWorkerLink({ configFile: path.join(dir, 'c.json'), tokenFile: path.join(dir, 'token'), collect, pollWaitMs: 400, timeoutMs: 2000,
+    onCommand: async ({ type }) => { ran.push(type); if (type === 'stop-tasks') throw new Error('nichts zu stoppen'); return `${type} erledigt`; } });
+  const waitFor = async (fn, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 20)); } return fn(); };
+  try {
+    await link.connect({ url: center.url, code: registry.issueCode().code });
+    const id = registry.list()[0].id;
+    assert.throws(() => registry.sendCommand(id, 'rm-rf'), /unbekannt/);
+    assert.throws(() => registry.sendCommand('nope', 'pause'), /unbekannt/);
+    const started = Date.now();
+    registry.sendCommand(id, 'pause', 'andre');
+    assert.equal(registry.sendCommand(id, 'pause'), registry.get(id).lastCommand.id, 'same command is not queued twice');
+    assert.ok(await waitFor(() => registry.get(id).lastCommand.ackAt), 'acknowledged');
+    assert.ok(Date.now() - started < 1500, 'delivered without waiting for the next interval');
+    assert.deepEqual(ran, ['pause']);
+    assert.equal(registry.get(id).lastCommand.ok, true);
+    assert.match(registry.get(id).events[0].text, /pause: ok – pause erledigt/);
+    registry.sendCommand(id, 'stop-tasks');
+    assert.ok(await waitFor(() => registry.get(id).lastCommand.ackAt && registry.get(id).lastCommand.type === 'stop-tasks'));
+    assert.equal(registry.get(id).lastCommand.ok, false);
+    assert.match(registry.get(id).lastCommand.message, /nichts zu stoppen/);
+    registry.sendCommand(id, 'disconnect');
+    assert.ok(await waitFor(() => link.snapshot().configured === false), 'worker disconnected itself');
+    assert.equal(fs.existsSync(path.join(dir, 'token')), false);
+    assert.equal(registry.get(id).lastCommand.ok, true);
+    // verfallen: ein Befehl, den niemand abholt, wird nicht mehr zugestellt
+    registry.sendCommand(id, 'stop-tasks'); t += 11 * 60_000;
+    assert.equal(registry.get(id).pendingCommands, 0);
+    assert.match(registry.get(id).lastCommand.message, /verfallen/);
+    assert.deepEqual((await registry.poll(id, {})).commands, []);
+  } finally { link.stop(); await center.close(); }
+});
+
+test('worker state shows paused', () => {
+  const w = { lastSeenAt: new Date().toISOString(), status: { paused: true, running: [{ task: 'A' }], agents: [], problems: [] } };
+  assert.equal(workerState(w), 'paused');
+});

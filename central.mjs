@@ -53,6 +53,7 @@ export async function startCentral({ env = process.env } = {}) {
     getData: async (action) => { if (action === 'cloud') return center.overview(); throw new Error('Unbekannte Abfrage.'); },
     onAction: async (action, body) => {
       if (action === 'cloud-pair-code') { const issued = registry.issueCode('ui'); return { message: 'Kopplungscode erzeugt (10 Minuten gültig).', data: issued }; }
+      if (action === 'cloud-command') { registry.sendCommand(String(body.id), String(body.type), 'ui'); log.info(`Befehl ${body.type} für Worker ${String(body.id).slice(0, 8)} vorgemerkt`); return 'Befehl vorgemerkt; der Worker holt ihn in wenigen Sekunden ab.'; }
       if (action === 'cloud-remove') { if (!registry.remove(String(body.id))) throw new Error('Worker unbekannt.'); return 'Worker entfernt.'; }
       throw new Error('Aktion nicht verfügbar.');
     },

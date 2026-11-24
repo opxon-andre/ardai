@@ -759,6 +759,18 @@ const cloudCapacity = () => Object.fromEntries(Object.entries(capacityNow() || {
 }));
 const cloudLink = createWorkerLink({
   configFile: path.join(runtimeDir, 'cloud.json'), tokenFile: path.join(runtimeDir, 'cloud-token'), defaultName: process.env.ARDAI_INSTANCE_ID || '', log,
+  // Befehle der Zentrale (nur diese vier, siehe lib/cloud/protocol.mjs); "disconnect" erledigt die Verbindung selbst.
+  onCommand: async ({ type }) => {
+    if (type === 'pause') { await sendOrApply('cloud-pause', [true]); return 'Pausiert: Laufendes wird beendet, es startet nichts Neues.'; }
+    if (type === 'resume') { await sendOrApply('cloud-pause', [false]); return 'Fortgesetzt.'; }
+    if (type === 'stop-tasks') {
+      const ids = cloudState().tasks.filter((x) => x.status === 'running').map((x) => x.id);
+      if (!ids.length) return 'Es läuft nichts.';
+      await sendOrApply('bulk', ['stop', ids]);
+      return `${ids.length} Aufgabe(n) werden gestoppt.`;
+    }
+    throw new Error('Befehl nicht unterstützt.');
+  },
   collect: {
     capabilities: () => {
       const agents = Object.keys(cloudState().agents || {}).map((name) => ({ name, family: cloudFamily(name) }));
@@ -774,6 +786,7 @@ const cloudLink = createWorkerLink({
         return { name, family: cloudFamily(name), state: a.runningTask ? 'busy' : blocked ? 'blocked' : 'free', blockedUntil: blocked ? a.blockedUntil : null, task: a.runningTask || '' };
       });
       return {
+        paused: fresh.cloudPaused === true,
         running: tasks.filter((x) => x.status === 'running').map((x) => ({ task: x.id, title: x.title, agent: x.assignedAgent || x.lastAgent || '', since: x.startedAt || null })),
         agents, capacity: cloudCapacity(), queue: tasks.filter((x) => x.status === 'ready').length,
         problems: [...agents.filter((a) => a.state === 'blocked').map((a) => `Agent ${a.name} gesperrt${a.blockedUntil ? ` bis ${a.blockedUntil}` : ''}`),
@@ -794,7 +807,9 @@ function cloudWatch() {
     for (const [id, status] of now) if (cloudSeen.tasks.get(id) !== status) cloudLink.notify(`task-${status}`, id, cloudSeen.tasks.has(id) ? `${cloudSeen.tasks.get(id)} → ${status}` : 'neu');
     for (const id of questions) if (!cloudSeen.questions.has(id)) cloudLink.notify('question', fresh.questions.find((q) => q.id === id)?.taskId || '', `Frage ${id} offen`);
   }
-  cloudSeen = { tasks: now, questions };
+  const paused = fresh.cloudPaused === true;
+  if (cloudSeen && cloudSeen.paused !== paused) cloudLink.notify(paused ? 'paused' : 'resumed', '', paused ? 'Pausiert' : 'Fortgesetzt');
+  cloudSeen = { tasks: now, questions, paused };
 }
 
 const agentLogin = createAgentLogin({ agents: () => Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])) });
@@ -1075,7 +1090,7 @@ function runnerAlive() {
 // beim nächsten Speichern überschreiben. Ohne laufenden Prozess wirken sie direkt.
 // Reine Einstellungen ohne Wartezeit: werden auch dann sofort übernommen, wenn der Takt gerade lange beschäftigt ist
 // (z. B. beim Vorbereiten einer Aufgabe: Git-Fetch, Code-Graph). Sonst springen Schalter und Schieberegler in der Oberfläche zurück.
-const INSTANT_COMMANDS = new Set(['weekly-limit', 'overage', 'agent-enabled', 'phasetests-enabled']);
+const INSTANT_COMMANDS = new Set(['weekly-limit', 'overage', 'agent-enabled', 'phasetests-enabled', 'cloud-pause']);
 
 async function processInbox({ only = null } = {}) {
   if (!fs.existsSync(inboxFile)) return;
@@ -1343,6 +1358,12 @@ ${formatReport(report)}`;
   if (cmd === 'stop') return stopCommand(args[0]);
   if (cmd === 'clean') return cleanCommand(args[0]);
   if (cmd === 'work') return workCommand(args[0]);
+  if (cmd === 'cloud-pause') {
+    state.cloudPaused = args[0] === true || args[0] === 'true';
+    log(state.cloudPaused ? 'Pausiert: laufende Aufgaben werden beendet, es startet nichts Neues.' : 'Pause beendet.');
+    wake();
+    return state.cloudPaused ? 'Pausiert.' : 'Fortgesetzt.';
+  }
   throw new Error(`Unbekannter Befehl ${cmd}`);
 }
 
@@ -1987,6 +2008,8 @@ async function cmdRun(args, { source = null } = {}) {
       // Geplante Übergabe: nichts Neues mehr starten, übertragen sobald kein Agent mehr läuft.
       if (state.transfer) {
         if (transferDue(state, { running: activeRuns.size })) await performTransfer();
+      } else if (state.cloudPaused) {
+        // Pausiert (Zentrale oder lokal): Laufendes wird beendet, nichts Neues gestartet.
       } else {
         for (const agent of Object.keys(config.agents)) {
           if (activeRuns.has(agent) || !isAvailable(agent)) continue;
@@ -2151,7 +2174,7 @@ async function startUi({ open = false } = {}) {
         const current = await chatPlan();
         return { ...chat.state(params.get('cid') || ''), available: current.available, reason: current.reason, model: current.model };
       }
-      if (action === 'cloud') return cloudLink.snapshot();
+      if (action === 'cloud') return { ...cloudLink.snapshot(), paused: cloudState().cloudPaused === true };
       if (action === 'agent-login') { if (params.get('refresh') === '1') { await agentLogin.refresh(); await usageProbe.refresh(); } return agentLogin.snapshot(); }
       if (action === 'ollama') return describeOllama({ config, settings: readSettings(runtimeDir), probe: ollamaProbe, refresh: params.get('refresh') === '1' });
       if (action === 'drafts') return draftOverview();
@@ -2164,6 +2187,7 @@ async function startUi({ open = false } = {}) {
         await cloudLink.connect({ url: body.url, code: body.code });
         return 'Mit der Zentrale verbunden.';
       }
+      if (action === 'cloud-resume') return sendOrApply('cloud-pause', [false]);
       if (action === 'cloud-disconnect') { await cloudLink.disconnect(); return 'Verbindung getrennt.'; }
       if (action === 'agent-login-start') { agentLogin.start(String(body.kind)); return 'Anmeldung gestartet.'; }
       if (action === 'agent-login-code') { agentLogin.submit(String(body.kind), body.code); return 'Code gesendet.'; }
