@@ -41,6 +41,7 @@ import { createWorkerLink } from './lib/cloud/worker-link.mjs';
 import { buildCloudHtml } from './lib/cloud/ui.mjs';
 import { collectExport, sendProject, importProject, updateProject, reconcile, readLink } from './lib/cloud/project-transfer.mjs';
 import { readProjectSettings, saveProjectSettings, provisionProject } from './lib/project-setup.mjs';
+import { createClaims, claimNext, releaseClaim } from './lib/cloud/pull.mjs';
 import { buildProjectsHtml } from './lib/projects-ui.mjs';
 import { slugOf } from './lib/cloud/project-bundle.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
@@ -765,6 +766,7 @@ const cloudLink = createWorkerLink({
   configFile: path.join(runtimeDir, 'cloud.json'), tokenFile: path.join(runtimeDir, 'cloud-token'), defaultName: process.env.ARDAI_INSTANCE_ID || '', log,
   // Befehle der Zentrale (nur diese vier, siehe lib/cloud/protocol.mjs); "disconnect" erledigt die Verbindung selbst.
   onProjects: (list) => cloudProjectSync(list),
+  onQueue: (info) => cloudQueueLost(info?.lost || []),
   onCommand: async ({ type }) => {
     if (type === 'pause') { await sendOrApply('cloud-pause', [true]); return 'Pausiert: Laufendes wird beendet, es startet nichts Neues.'; }
     if (type === 'resume') { await sendOrApply('cloud-pause', [false]); return 'Fortgesetzt.'; }
@@ -794,7 +796,7 @@ const cloudLink = createWorkerLink({
       return {
         paused: fresh.cloudPaused === true,
         running: tasks.filter((x) => x.status === 'running').map((x) => ({ task: x.id, title: x.title, agent: x.assignedAgent || x.lastAgent || '', since: x.startedAt || null })),
-        agents, projects: cloudProjectStates, capacity: cloudCapacity(), queue: tasks.filter((x) => x.status === 'ready').length,
+        agents, projects: cloudProjectStates, claims: cloudClaims.list().map((c) => ({ entry: c.entry, epoch: c.epoch })), capacity: cloudCapacity(), queue: tasks.filter((x) => x.status === 'ready').length,
         problems: [...agents.filter((a) => a.state === 'blocked').map((a) => `Agent ${a.name} gesperrt${a.blockedUntil ? ` bis ${a.blockedUntil}` : ''}`),
 ],
         questions: (fresh.questions || []).filter((q) => q.blocking && !q.answer).slice(0, 20).map((q) => ({ id: q.id, task: q.taskId })),
@@ -832,6 +834,70 @@ async function cloudProjectSync(centerList) {
     cloudProjectStates = states;
   } finally { projectSyncBusy = false; }
 }
+// ---- Warteschlange der Zentrale (Schritt 4) ----
+// Schalter am Worker (Reiter Cloud, Standard aus). Bei freiem Agenten fragt dieser Worker die Zentrale nach dem nächsten Ticket des geöffneten
+// Projekts; die Zentrale reserviert es (kein Ticket läuft doppelt), der Worker importiert und startet es wie ein eigenes. Das Ende (fertig,
+// fehlgeschlagen, gestoppt) geht an die Zentrale zurück. Ein Projekt, das nicht aktuell oder nicht angenommen ist, zieht nichts.
+const cloudClaims = createClaims(path.join(runtimeDir, 'cloud-claims.json'));
+const claimReleasing = new Set();
+let pullBusy = false;
+function cloudFreeAgents() {
+  const now = Date.now(); const known = cloudState().agents || {};
+  return Object.keys(config.agents).filter((name) => { const a = known[name] || {}; return config.agents[name]?.enabled !== false && !a.runningTask && !(a.blockedUntil && Date.parse(a.blockedUntil) > now); }).map((name) => ({ name, family: cloudFamily(name) }));
+}
+async function cloudPullTick() {
+  if (pullBusy) return;
+  pullBusy = true;
+  try {
+    const snap = cloudLink.snapshot();
+    if (!snap.connected || !snap.pull) return;
+    const link = readLink(runtimeDir);
+    if (!link?.id || link.centerStatus === 'pending' || !['current', 'ahead'].includes(link.status || 'current')) return;
+    const fresh = cloudState();
+    if (fresh.cloudPaused || fresh.transfer) return;
+    const free = cloudFreeAgents();
+    // Schon reservierte, aber noch nicht gestartete Tickets belegen die freien Agents zuerst.
+    const waiting = cloudClaims.list().filter((c) => { const t = fresh.tasks.find((x) => x.id === c.key); return !t || ['ready', 'interrupted', 'blocked'].includes(t.status); }).length;
+    if (free.length <= waiting) return;
+    const entry = await claimNext({ link: cloudLink, projectId: link.id, families: [...new Set(free.map((a) => a.family))] });
+    if (!entry) return;
+    cloudClaims.add(entry);
+    log.info(`Ticket ${entry.key} von der Zentrale erhalten (Epoche ${entry.epoch})`);
+    try { await uiAction('work', { keys: [entry.key] }); }
+    catch (error) {
+      log.warn(`Ticket ${entry.key} konnte nicht gestartet werden (${error.message}); Reservierung wird zurückgegeben`);
+      await releaseClaim({ link: cloudLink, claim: { entry: entry.id, epoch: entry.epoch }, outcome: 'returned' }).catch(() => {});
+      cloudClaims.remove(entry.key);
+    }
+  } catch (error) { log.warn(`Warteschlange: ${error.message}`); }
+  finally { pullBusy = false; }
+}
+// Das Ende einer reservierten Aufgabe an die Zentrale melden.
+function cloudReleaseDone(fresh) {
+  for (const claim of cloudClaims.list()) {
+    if (claimReleasing.has(claim.key)) continue;
+    const task = fresh.tasks.find((x) => x.id === claim.key);
+    let outcome = null;
+    if (task) outcome = task.status === DONE ? 'done' : task.status === 'failed' ? 'failed' : task.status === 'stopped' ? 'stopped' : null;
+    else if (Date.now() - Date.parse(claim.at) > 10 * 60_000) outcome = 'returned'; // der Import ist nie angekommen
+    if (!outcome) continue;
+    claimReleasing.add(claim.key);
+    releaseClaim({ link: cloudLink, claim, outcome })
+      .then((r) => { cloudClaims.remove(claim.key); log.info(`Ticket ${claim.key}: ${outcome} an die Zentrale gemeldet${r === 'stale' ? ' (Reservierung gehörte schon jemand anderem)' : ''}`); })
+      .catch((error) => log.warn(`Ticket ${claim.key}: Meldung an die Zentrale fehlgeschlagen (${error.message}), neuer Versuch folgt`))
+      .finally(() => claimReleasing.delete(claim.key));
+  }
+}
+// Die Zentrale hat Reservierungen entzogen (der Mensch hat übergeben): diese Aufgaben hier abbrechen.
+function cloudQueueLost(lost) {
+  for (const entryId of lost) {
+    const claim = cloudClaims.removeEntry(entryId);
+    if (!claim) continue;
+    log.warn(`Reservierung für ${claim.key} entzogen: Aufgabe wird gestoppt`);
+    const task = cloudState().tasks.find((x) => x.id === claim.key);
+    if (task && !['done', 'stopped', 'failed'].includes(task.status)) sendOrApply('stop', [claim.key]).catch((error) => log.warn(`Stopp von ${claim.key}: ${error.message}`));
+  }
+}
 // Zustandswechsel sofort melden (Aufgabenstatus, neue offene Fragen); ein leichter Vergleich alle 5 Sekunden, nur wenn verbunden.
 let cloudSeen = null;
 function cloudWatch() {
@@ -846,6 +912,7 @@ function cloudWatch() {
   const paused = fresh.cloudPaused === true;
   if (cloudSeen && cloudSeen.paused !== paused) cloudLink.notify(paused ? 'paused' : 'resumed', '', paused ? 'Pausiert' : 'Fortgesetzt');
   cloudSeen = { tasks: now, questions, paused };
+  cloudReleaseDone(fresh);
 }
 
 const agentLogin = createAgentLogin({ agents: () => Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])) });
@@ -2180,6 +2247,7 @@ async function startUi({ open = false } = {}) {
   const mcp = createMcpServer();
   if (mcp) log('MCP aktiv: POST /mcp (Bearer-Token ARDAI_API_TOKEN)');
   cloudLink.start();
+  setInterval(() => { cloudPullTick(); }, 15_000).unref();
   setInterval(cloudWatch, 5000).unref();
   const ui = await startServer({
     ...uiSettings,
@@ -2210,7 +2278,7 @@ async function startUi({ open = false } = {}) {
         const current = await chatPlan();
         return { ...chat.state(params.get('cid') || ''), available: current.available, reason: current.reason, model: current.model };
       }
-      if (action === 'cloud') return { ...cloudLink.snapshot(), paused: cloudState().cloudPaused === true, project: { name: cloudProjectName(), link: readLink(runtimeDir), has: (await cloudExport()).has } };
+      if (action === 'cloud') return { ...cloudLink.snapshot(), claims: cloudClaims.list(), paused: cloudState().cloudPaused === true, project: { name: cloudProjectName(), link: readLink(runtimeDir), has: (await cloudExport()).has } };
       if (action === 'projects-config') {
         const own = localProjectEntries();
         return { base: path.dirname(repoRoot), projects: own.map((p) => ({ id: p.id, name: p.name, root: p.root, current: p.id === project.projectId, registered: projectList().some((r) => r.id === p.id) })) };
@@ -2281,6 +2349,7 @@ async function startUi({ open = false } = {}) {
         removeProject(String(body.id));
         return 'Aus der Projektliste entfernt (Dateien bleiben).';
       }
+      if (action === 'cloud-pull') { cloudLink.setPull(body.enabled === true); log.info(`Tickets aus der Warteschlange ziehen: ${body.enabled === true ? 'an' : 'aus'}`); return body.enabled === true ? 'Dieser Worker zieht jetzt Tickets aus der Warteschlange der Zentrale.' : 'Dieser Worker zieht keine Tickets mehr.'; }
       if (action === 'cloud-resume') return sendOrApply('cloud-pause', [false]);
       if (action === 'cloud-disconnect') { await cloudLink.disconnect(); return 'Verbindung getrennt.'; }
       if (action === 'agent-login-start') { agentLogin.start(String(body.kind)); return 'Anmeldung gestartet.'; }

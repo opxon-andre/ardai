@@ -22,3 +22,11 @@ zuletzt geändert hat, und welche Worker welche Revision haben). Git- und Jira-Z
 Löschen entfernt das Projekt nur aus der Zentrale, Worker behalten ihre Kopie. Ein Worker sendet und importiert Projekte im Reiter „Cloud“;
 eine neue Revision melden die Worker beim nächsten Statusbericht oder sofort nach einem Anstoß der Zentrale. Worker mit älterer Revision
 erscheinen als „veraltet“.
+
+## Warteschlange
+
+Unter „Warteschlange“ reihst du Tickets eines angenommenen Projekts ein (Schlüssel eintragen). Ein Worker, bei dem der Schalter
+„Tickets aus der Warteschlange der Zentrale ziehen“ (Reiter „Cloud“) an ist, bekommt bei freiem Agenten das erste passende Ticket seines
+Projekts reserviert („wer zuerst kommt“); kein Ticket läuft auf zwei Workern. Jede Reservierung hat eine Epoche, ein Worker mit entzogener
+Reservierung bricht ab. Fällt ein Worker aus, bleibt die Reservierung bestehen, bis du sie „übergibst“ (keine automatische Neuvergabe).
+Worker, deren Projektstand veraltet ist oder im Konflikt steht, bekommen kein Ticket.
