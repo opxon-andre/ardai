@@ -106,13 +106,14 @@ Jedes Projekt hat eine Konfigurationsseite: Git-Adresse, Git-Benutzer und -Token
 Branches und die für dieses Projekt freigegebenen Agents. Dort lassen sich auch neue Projekte aus einem Git-Repository anlegen oder
 vorhandene eintragen.
 
-- **Zugangsdaten** liegen als Dateien (Modus 0600) in  neben dem Projektordner, nie im Repository. Die   des Projekts verweist nur auf sie (, , , , ).
+- **Zugangsdaten** liegen als Dateien (Modus 0600) in `.ardai-secrets/<Projektordner>/` neben dem Projektordner, nie im Repository. Die `.ardai.env`
+  des Projekts verweist nur auf sie (`ARDAI_GIT_TOKEN_FILE`, `ARDAI_GIT_USERNAME`, `ARDAI_JIRA_TOKEN_FILE`, `ARDAI_JIRA_EMAIL_FILE`, `GIT_ASKPASS`).
   Diese Schlüssel gelten **vor** gleichnamigen Werten aus der Prozessumgebung (z. B. Compose): ein Projekt kann eigene Zugänge haben, auch
   wenn der Container Standardwerte setzt. Für alle anderen Schlüssel behalten Prozessvariablen den Vorrang. Änderungen am geöffneten Projekt
   wirken nach „Neu laden“ oder einem Neustart.
-- **Abweichungen pro Worker** stehen in  im Projektordner (nicht im Repository, wird in  eingetragen).
-  Gelesen werden nur , , ,  und ; alles andere
-  wird ignoriert, damit eine mitgeklonte Datei keine Befehle einschleusen kann. Sie liegt zwischen  und .
+- **Abweichungen pro Worker** stehen in `.ardai.local.json` im Projektordner (nicht im Repository, wird in `.git/info/exclude` eingetragen).
+  Gelesen werden nur `baseBranch`, `integrationBranch`, `jiraBaseUrl`, `source.type/cloudId/todoStatus` und `agents.<name>.enabled`; alles andere
+  wird ignoriert, damit eine mitgeklonte Datei keine Befehle einschleusen kann. Sie liegt zwischen `ardai.config.json` und `ORCHESTRATOR_CONFIG`.
 
 ## Handy, LAN und VPN
 
