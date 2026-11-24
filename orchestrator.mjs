@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readJson, writeJsonAtomic, nowIso, log, expandEnv, sh, shAsync } from './lib/util.mjs';
+import { readJson, writeJsonAtomic, nowIso, log, expandEnv, sh, shAsync, installProcessDiagnostics } from './lib/util.mjs';
 import { Git, renderPrePushHook } from './lib/git.mjs';
 import { AgentRun, latestCodexRateLimits, familyOverage, agentEnabled } from './lib/agents.mjs';
 import { taskPrompt, resumePrompt, importPrompt, domainPrompt } from './lib/prompts.mjs';
@@ -350,7 +350,7 @@ async function startTask(agent, task) {
     await git.checkoutTaskBranch(wt, task.branch);
   } catch (err) {
     addNote(task, `Checkout fehlgeschlagen: ${err.message.split('\n')[0]}`);
-    log(`${task.id}: Checkout in ${agent}-Worktree fehlgeschlagen`, err.message);
+    log.error(`${task.id}: Checkout in ${agent}-Worktree fehlgeschlagen`, err.message);
     save();
     return;
   }
@@ -422,7 +422,7 @@ async function startTask(agent, task) {
   const p = run.start()
     .then((outcome) => finishTask(agent, task, wt, outcome))
     .catch((err) => {
-      log(`${task.id}: Fehler bei Auswertung`, err.stack);
+      log.error(`${task.id}: Fehler bei Auswertung`, err);
       // Nach einem Auswertungsfehler darf die Aufgabe nicht als "läuft" ohne Agent hängen bleiben (leere Kachel, Checkpoint ohne Worktree).
       if (task.status === 'running' && !task.assignedAgent) {
         task.status = 'interrupted';
@@ -699,7 +699,7 @@ async function finishTask(agent, task, wt, outcome) {
     release('Fehlschlag');
     retryOrFail(task, result?.summary || outcome.error.slice(0, 300) || `Lauf ohne Ergebnisdatei beendet (Exit ${outcome.exitCode})`);
   }
-  log(`${task.id}: ${task.status} – ${task.lastNote}`);
+  (['failed', 'needs-human', 'blocked'].includes(task.status) ? log.warn : log.info)(`${task.id}: ${task.status} – ${task.lastNote}`);
   ensurePhaseTests();
   save();
   if (result?.tests?.length) log(`Testbericht: ${link(await writeResultsSnapshot())}`);
@@ -1809,6 +1809,7 @@ async function cmdRun(args, { source = null } = {}) {
   const other = runnerAlive();
   if (other) { console.error(`Orchestrator läuft bereits (PID ${other}).`); process.exit(1); }
   const startupStarted = performance.now();
+  startDiagnostics();
   log('Start: Laufzeit und Worktrees vorbereiten …');
   isRunner = true;
   fs.mkdirSync(runtimeDir, { recursive: true });
@@ -1963,7 +1964,7 @@ async function cmdRun(args, { source = null } = {}) {
     await notifyStall(stall);
     } catch (err) {
       // Ein Fehler in einem Takt darf ardai nicht beenden (unbeaufsichtigter Betrieb).
-      log(`Fehler im Takt, ${brand.name} läuft weiter:`, err.stack || err.message);
+      log.error(`Fehler im Takt, ${brand.name} läuft weiter:`, err);
     }
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, config.tickSeconds * 1000);
@@ -2050,7 +2051,13 @@ function runningUiEndpoint() {
   return null;
 }
 
+const PACKAGE_VERSION = (() => { try { return JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version; } catch { return ''; } })();
+function startDiagnostics() {
+  installProcessDiagnostics({ name: brand.name, version: PACKAGE_VERSION, describe: () => { const running = state?.tasks?.filter((x) => x.status === 'running').length; return running === undefined ? '' : `laufende Aufgaben ${running}`; } });
+}
+
 async function startUi({ open = false } = {}) {
+  startDiagnostics();
   const uiSettings = uiEnvironment(config.ui);
   if (args.includes('--lan')) uiSettings.host = '0.0.0.0';
   const uiTokenValue = uiToken();
@@ -2450,9 +2457,9 @@ async function mcpMainAhead() {
 const mcpAccessLog = path.join(runtimeDir, 'mcp-access.log');
 function mcpAudit(entry) {
   const where = `${entry.source}${entry.forwarded ? ` (X-Forwarded-For ungeprüft: ${entry.forwarded})` : ''}${entry.client ? `, ${entry.client}` : ''}`;
-  if (entry.event === 'login') log(`MCP-Anmeldung von ${where}`);
-  else if (entry.event === 'denied') log(`MCP-Anmeldung ABGELEHNT von ${where}: ${entry.reason}`);
-  else if (entry.event === 'call') log(`MCP ${entry.tool} ${entry.ok ? 'ok' : 'Fehler'} (${entry.source})`);
+  if (entry.event === 'login') log.info(`MCP-Anmeldung von ${where}`);
+  else if (entry.event === 'denied') log.warn(`MCP-Anmeldung ABGELEHNT von ${where}: ${entry.reason}`);
+  else if (entry.event === 'call') (entry.ok ? log.debug : log.warn)(`MCP ${entry.tool} ${entry.ok ? 'ok' : 'Fehler'} (${entry.source})`);
   try {
     fs.mkdirSync(runtimeDir, { recursive: true });
     if (fs.existsSync(mcpAccessLog) && fs.statSync(mcpAccessLog).size > 5_000_000) fs.renameSync(mcpAccessLog, `${mcpAccessLog}.1`);

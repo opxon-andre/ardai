@@ -103,3 +103,14 @@ test('drafts persist and ids count up', () => {
     assert.throws(() => loadDraft(dir, '../x'), /Ungültige/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('loadDrafts skips damaged or foreign files instead of failing the whole list', async () => {
+  const fs = await import('node:fs'); const os = await import('node:os'); const pth = await import('node:path');
+  const { loadDrafts } = await import('../lib/refinement.mjs');
+  const dir = fs.mkdtempSync(pth.join(os.tmpdir(), 'drafts-'));
+  fs.writeFileSync(pth.join(dir, 'DRAFT-1.json'), JSON.stringify({ id: 'DRAFT-1', createdAt: '2026-01-02' }));
+  fs.writeFileSync(pth.join(dir, 'DRAFT-2.json'), JSON.stringify({ id: 'DRAFT-2' }));
+  fs.writeFileSync(pth.join(dir, 'other.json'), JSON.stringify({ x: 1 }));
+  fs.writeFileSync(pth.join(dir, 'broken.json'), '{nope');
+  assert.deepEqual(loadDrafts(dir).map((d) => d.id), ['DRAFT-2', 'DRAFT-1']);
+});
