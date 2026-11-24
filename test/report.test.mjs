@@ -200,3 +200,17 @@ test('Size between title and Epic displays the actual Jira value, never the infe
   assert.match(html, /<td>-<\/td><td>EPIC-3<\/td>/);
   assert.match(html, /<td>&lt;XL&gt;<\/td><td>EPIC-4<\/td>/);
 });
+
+test('test results without a component do not break the report', () => {
+  const state = {
+    tasks: [{ id: 'PROJ-1', status: 'done', title: 't' }],
+    testResults: [
+      { taskId: 'PROJ-1', at: '2026-01-02', result: 'pass', criterion: 'no component' },
+      { taskId: 'PROJ-1', at: '2026-01-02', result: 'fail', criterion: 'also none', component: null },
+      { taskId: 'PROJ-1', at: '2026-01-02', result: 'pass', criterion: 'with', component: 'lib' },
+    ],
+  };
+  const html = buildReportHtml(state, { fragmentOnly: true });
+  assert.match(html, /no component/);
+  assert.match(html, /also none/);
+});
