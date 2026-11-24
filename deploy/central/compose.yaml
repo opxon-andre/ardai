@@ -23,9 +23,12 @@ services:
       ARDAI_SECRETS_PATH: /run/secrets
       ARDAI_OIDC_ISSUER: ${ARDAI_OIDC_ISSUER:-}
       ARDAI_OIDC_CLIENT_ID: ${ARDAI_OIDC_CLIENT_ID:-ardai}
-      ARDAI_OIDC_CLIENT_SECRET_FILE: ${ARDAI_OIDC_CLIENT_SECRET_FILE:-oidc_client}
+      ARDAI_OIDC_CLIENT_SECRET_FILE: ${ARDAI_OIDC_CLIENT_SECRET_FILE-oidc_client}
       ARDAI_OIDC_GROUP: ${ARDAI_OIDC_GROUP:-ardai-cloud}
       ARDAI_OIDC_GROUPS_CLAIM: ${ARDAI_OIDC_GROUPS_CLAIM:-}
+      # Nur für einen lokalen Test ohne Keycloak (ARDAI_OIDC_ISSUER leer lassen); mindestens 20 Zeichen, Datei in ./secrets.
+      ARDAI_ADMIN_USER: ${ARDAI_ADMIN_USER:-}
+      ARDAI_ADMIN_PASSWORD_FILE: ${ARDAI_ADMIN_PASSWORD_FILE:-}
       ARDAI_LANGUAGE: ${ARDAI_LANGUAGE:-de}
     volumes:
       - ./data:/data
