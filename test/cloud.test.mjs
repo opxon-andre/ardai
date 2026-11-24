@@ -200,3 +200,11 @@ test('plain http to a foreign host is flagged as insecure, localhost is not', as
   assert.equal(isInsecureUrl('http://localhost:4711'), false);
   assert.equal(isInsecureUrl('https://ardai.example.com'), false);
 });
+
+test('open questions make the worker "attention", not "problem"; real problems still win', () => {
+  const w = (status) => ({ lastSeenAt: new Date().toISOString(), status: { running: [], agents: [], problems: [], questions: [], ...status } });
+  assert.equal(workerState(w({ questions: [{ id: 'Q1', task: 'DEV-1' }] })), 'attention');
+  assert.equal(workerState(w({ questions: [{ id: 'Q1' }], problems: ['Agent claude gesperrt'] })), 'problem');
+  assert.equal(workerState(w({ questions: [{ id: 'Q1' }], paused: true })), 'attention');
+  assert.deepEqual(cleanStatus({ questions: [{ id: 'Q1', task: 'DEV-1' }, { id: '' }] }).questions, [{ id: 'Q1', task: 'DEV-1' }]);
+});

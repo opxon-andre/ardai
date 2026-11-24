@@ -796,7 +796,8 @@ const cloudLink = createWorkerLink({
         running: tasks.filter((x) => x.status === 'running').map((x) => ({ task: x.id, title: x.title, agent: x.assignedAgent || x.lastAgent || '', since: x.startedAt || null })),
         agents, projects: cloudProjectStates, capacity: cloudCapacity(), queue: tasks.filter((x) => x.status === 'ready').length,
         problems: [...agents.filter((a) => a.state === 'blocked').map((a) => `Agent ${a.name} gesperrt${a.blockedUntil ? ` bis ${a.blockedUntil}` : ''}`),
-          ...(fresh.questions || []).filter((q) => q.blocking && !q.answer).slice(0, 5).map((q) => `Frage ${q.id} offen (${q.taskId})`)],
+],
+        questions: (fresh.questions || []).filter((q) => q.blocking && !q.answer).slice(0, 20).map((q) => ({ id: q.id, task: q.taskId })),
       };
     },
     tasks: () => cloudState().tasks.filter((x) => !x.archivedAt).map((x) => ({ id: x.id, title: x.title, status: x.status, agent: x.assignedAgent || x.lastAgent || '', project: cloudProjectName(), branch: x.branch || '', note: x.lastNote || '', updatedAt: x.updatedAt || null })),
