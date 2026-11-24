@@ -11,16 +11,17 @@ import { startServer } from './lib/server.mjs';
 import { createAuth } from './lib/auth.mjs';
 import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
 import { makeT } from './lib/i18n.mjs';
+import { log, installProcessDiagnostics } from './lib/util.mjs';
 import { DEFAULT_BRAND } from './lib/brand.mjs';
 import { createRegistry } from './lib/cloud/registry.mjs';
 import { createCenterApi } from './lib/cloud/center.mjs';
 import { buildCenterHtml } from './lib/cloud/ui.mjs';
 
-const log = (...parts) => console.log(new Date().toISOString(), ...parts);
 const loopback = (host) => ['127.0.0.1', 'localhost', '::1'].includes(host);
 
 export async function startCentral({ env = process.env } = {}) {
   loadEnvironment({ cwd: process.cwd(), env });
+  installProcessDiagnostics({ name: 'ardai cloud (Zentrale)', describe: () => `Worker ${registry?.list().length ?? 0}` });
   const language = env.ARDAI_LANGUAGE === 'en' ? 'en' : 'de';
   const brand = DEFAULT_BRAND;
   const t = makeT(language, brand);
