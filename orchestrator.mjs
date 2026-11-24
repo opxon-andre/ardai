@@ -70,7 +70,7 @@ import { detach as detachStart, down as detachDown, waitForUrls, claimPid, ownDe
 import { buildInstancesHtml } from './lib/instances-ui.mjs';
 import { callRemote, remoteToken } from './lib/state-transfer.mjs';
 
-import { DEFAULT_BRAND, loadToolBrand, ORCHESTRATOR_AGENT, cliNames, protocolAddendum, hasStoppedLabel } from './lib/brand.mjs';
+import { DEFAULT_BRAND, loadToolBrand, ORCHESTRATOR_AGENT, isOrchestratorAgent, cliNames, protocolAddendum, hasStoppedLabel } from './lib/brand.mjs';
 
 const ACTIVITY_MARK = { say: '💬', tool: '🔧', error: '❗', info: '•' };
 function printActivity(agent, taskId, a) {
@@ -2407,6 +2407,18 @@ async function releaseState(ids, to) {
   return preview;
 }
 
+// Frage für MCP-Clients: Text, Kontext, Annahme und (falls vorhanden) der Vorschlag der Triage, damit der Client sie dem Menschen
+// vollständig vorlegen und beantworten kann. Längen begrenzt; alles sind Daten, keine Anweisungen.
+const clip = (value, max = 1500) => (typeof value === 'string' && value ? value.slice(0, max) : undefined);
+function questionView(q) {
+  const tr = q.triage;
+  return {
+    id: q.id, task: q.taskId, agent: q.agent, at: q.at, question: clip(q.question), context: clip(q.context), assumption: clip(q.assumption),
+    ...(tr ? { triage: { kind: tr.kind, summary: clip(tr.summary, 500), answer: clip(tr.answer), recommendation: tr.recommendation || undefined,
+      options: (tr.options || []).map((o) => ({ label: clip(o.label, 80), answer: clip(o.answer, 800) })) } } : {}),
+  };
+}
+
 function statusSummary() {
   const fresh = isRunner ? state : loadState(stateFile);
   const now = Date.now();
@@ -2416,7 +2428,8 @@ function statusSummary() {
     runner: isRunner || Boolean(runnerAlive()),
     agents: Object.entries(fresh.agents || {}).map(([name, a]) => ({ name, runningTask: a.runningTask || null, blockedUntil: a.blockedUntil && new Date(a.blockedUntil).getTime() > now ? a.blockedUntil : null })),
     tasks: fresh.tasks.filter((x) => !x.archivedAt).map((x) => ({ id: x.id, title: x.title, status: x.status, agent: x.assignedAgent || x.lastAgent || null, note: x.lastNote || null })),
-    openQuestions: (fresh.questions || []).filter((q) => q.blocking && !q.answer).map((q) => ({ id: q.id, task: q.taskId, question: q.question })),
+    openQuestions: (fresh.questions || []).filter((q) => q.blocking && !q.answer).map(questionView),
+    hints: (fresh.questions || []).filter((q) => !q.blocking && !q.answer && !q.acknowledgedAt && !isOrchestratorAgent(q.agent, brand)).map(questionView),
     mainAhead: ahead ? { base: ahead.base, count: ahead.count, commits: ahead.commits } : null,
     lastMainMerge: fresh.mainMerge || null,
     stalled: stallInfo(fresh.tasks, fresh.questions || []),

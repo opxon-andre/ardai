@@ -194,6 +194,17 @@ test('tools map onto the draft commands with the expected arguments', async () =
     assert.deepEqual(last(), ['task', 'retry', ['ABC-1', '--force']]);
     await callTool(s, 'ardai_task_stop', { task: 'ABC-1', confirm: true });
     assert.deepEqual(last(), ['task', 'stop', ['ABC-1']]);
+    // Fragen beantworten: nur mit Bestätigung, Text unverändert, nie als Option ("--") und nicht leer.
+    const before = s.calls.length;
+    assert.match((await callTool(s, 'ardai_question_answer', { id: 'Q1', answer: 'Ja', confirm: false })).json.result.content[0].text, /Bestätigung fehlt/);
+    assert.equal(s.calls.length, before);
+    assert.match((await callTool(s, 'ardai_question_answer', { id: 'Q1', answer: '--domain +x', confirm: true })).json.result.content[0].text, /nicht mit/);
+    assert.match((await callTool(s, 'ardai_question_answer', { id: 'Q1', answer: '  ', confirm: true })).json.result.content[0].text, /Antwort fehlt/);
+    assert.equal(s.calls.length, before);
+    await callTool(s, 'ardai_question_answer', { id: 'Q1', answer: 'Ja, bitte so umsetzen', confirm: true });
+    assert.deepEqual(last(), ['task', 'answer', ['Q1', 'Ja, bitte so umsetzen']]);
+    await callTool(s, 'ardai_hint_ack', { id: 'Q2' });
+    assert.deepEqual(last(), ['task', 'ack', ['Q2']]);
   } finally { await s.close(); }
 });
 
