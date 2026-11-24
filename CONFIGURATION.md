@@ -100,6 +100,20 @@ Die Markenfelder (`brand`) sowie CLI-Aliase und kompatible Config-/Protokoll-
 und Stopp-Label-Namen beschreibt [Branding](README.md#branding). Ein explizites
 `runtimeDir` hat Vorrang vor `brand.runtimeDir`.
 
+## Projekte konfigurieren (Einstellungen > Projekte)
+
+Jedes Projekt hat eine Konfigurationsseite: Git-Adresse, Git-Benutzer und -Token, Ticketsystem (Typ, Site, Jira-Adresse, Status), Jira-Zugang,
+Branches und die für dieses Projekt freigegebenen Agents. Dort lassen sich auch neue Projekte aus einem Git-Repository anlegen oder
+vorhandene eintragen.
+
+- **Zugangsdaten** liegen als Dateien (Modus 0600) in  neben dem Projektordner, nie im Repository. Die   des Projekts verweist nur auf sie (, , , , ).
+  Diese Schlüssel gelten **vor** gleichnamigen Werten aus der Prozessumgebung (z. B. Compose): ein Projekt kann eigene Zugänge haben, auch
+  wenn der Container Standardwerte setzt. Für alle anderen Schlüssel behalten Prozessvariablen den Vorrang. Änderungen am geöffneten Projekt
+  wirken nach „Neu laden“ oder einem Neustart.
+- **Abweichungen pro Worker** stehen in  im Projektordner (nicht im Repository, wird in  eingetragen).
+  Gelesen werden nur , , ,  und ; alles andere
+  wird ignoriert, damit eine mitgeklonte Datei keine Befehle einschleusen kann. Sie liegt zwischen  und .
+
 ## Handy, LAN und VPN
 
 Mit `ardai run --lan` oder `ardai serve --lan` lauscht die Oberfläche auf allen

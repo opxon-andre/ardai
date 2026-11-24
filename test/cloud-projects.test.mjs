@@ -11,7 +11,8 @@ import { createProjectStore } from '../lib/cloud/project-store.mjs';
 import { createRegistry } from '../lib/cloud/registry.mjs';
 import { createCenterApi } from '../lib/cloud/center.mjs';
 import { createWorkerLink } from '../lib/cloud/worker-link.mjs';
-import { collectExport, sendProject, importProject, readLink } from '../lib/cloud/project-transfer.mjs';
+import { collectExport, sendProject, importProject, readLink, updateProject, reconcile, localHash } from '../lib/cloud/project-transfer.mjs';
+import { applyOpen } from '../lib/project-setup.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ardai-proj-'));
 const askpass = fileURLToPath(new URL('../docker/git-askpass.mjs', import.meta.url));
@@ -54,7 +55,7 @@ test('bundle: credentials in the remote are stripped, open part keeps only known
   assert.deepEqual(cleanRemote('https://user:tok@example.invalid/a/b.git'), { url: 'https://example.invalid/a/b.git', hadCredentials: true });
   assert.equal(cleanRemote('git@example.invalid:a/b.git').url, 'git@example.invalid:a/b.git');
   const open = cleanOpen({ remote: 'https://x:y@example.invalid/r.git', baseBranch: 'main', integrationBranch: 'bad branch;rm', tracker: { type: 'jira', site: 's', token: 'leak' }, families: ['Claude', 'x y'], extra: 1, config: { a: 1 } });
-  assert.deepEqual(open, { remote: 'https://example.invalid/r.git', baseBranch: 'main', integrationBranch: '', tracker: { type: 'jira', site: 's' }, families: ['claude'], config: { a: 1 } });
+  assert.deepEqual(open, { remote: 'https://example.invalid/r.git', baseBranch: 'main', integrationBranch: '', tracker: { type: 'jira', site: 's', baseUrl: '', todoStatus: '' }, families: ['claude'] });
   assert.equal(contentHash({ b: 1, a: 2 }), contentHash({ a: 2, b: 1 }));
 });
 
@@ -98,11 +99,12 @@ test('send and import through the center: encrypted in transit, files 0600, clon
   const sender = await pairedLink(center, 'sender'); const receiver = await pairedLink(center, 'receiver');
   try {
     const origin = makeRepo();
+    const senderRoot = path.join(tmp(), 'sender-project'); spawnSync('git', ['clone', '-q', origin, senderRoot]);
     const runtimeA = path.join(tmp(), '.orchestrator');
-    const tokenFile = path.join(tmp(), 'git_token'); fs.writeFileSync(tokenFile, `${SECRETS.gitToken}\n`);
-    const projectFile = path.join(path.dirname(origin), 'ardai.config.json'); fs.writeFileSync(projectFile, JSON.stringify({ a: 1 }));
-    const collected = collectExport({ config: { baseBranch: 'main', integrationBranch: 'integration', source: { type: 'jira', cloudId: 'site-1' } }, projectFile, remote: origin,
-      env: { ARDAI_GIT_TOKEN_FILE: tokenFile, ARDAI_GIT_USERNAME: 'git', ARDAI_JIRA_EMAIL: SECRETS.jiraEmail, ARDAI_JIRA_TOKEN: SECRETS.jiraToken }, families: ['claude'] });
+    const tokenFile = path.join(tmp(), 'git_token'); fs.writeFileSync(tokenFile, `${SECRETS.gitToken}
+`);
+    const collected = await collectExport({ root: senderRoot, env: { ARDAI_GIT_TOKEN_FILE: tokenFile, ARDAI_GIT_USERNAME: 'git', ARDAI_JIRA_EMAIL: SECRETS.jiraEmail, ARDAI_JIRA_TOKEN: SECRETS.jiraToken } });
+    assert.equal(collected.open.remote, origin); assert.equal(collected.open.integrationBranch, 'integration');
     assert.deepEqual(collected.has, { git: true, jira: true });
     await assert.rejects(sendProject({ link: sender, runtimeDir: runtimeA, name: 'Demo', collected: { ...collected, open: { ...collected.open, remote: '' } }, password: PASSWORD }), /kein Git-Remote/);
     await assert.rejects(sendProject({ link: sender, runtimeDir: runtimeA, name: 'Demo', collected, password: 'kurz' }), /mindestens 12/);
@@ -119,6 +121,7 @@ test('send and import through the center: encrypted in transit, files 0600, clon
     const base = tmp(); const target = path.join(base, 'demo');
     const registered = [];
     const register = (root, name) => { registered.push([root, name]); return { runtimeDir: path.join(root, '.orchestrator') }; };
+    const readFileSafe = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
     await assert.rejects(importProject({ link: receiver, id: sent.id, password: 'wrong password!!', targetDir: target, askpassScript: askpass, register }), /Passwort falsch/);
     assert.equal(fs.existsSync(target), false); assert.equal(fs.existsSync(path.join(base, '.ardai-secrets')), false);
     const done = await importProject({ link: receiver, id: sent.id, password: PASSWORD, targetDir: target, askpassScript: askpass, register });
@@ -133,6 +136,8 @@ test('send and import through the center: encrypted in transit, files 0600, clon
     assert.ok(!env.includes(SECRETS.gitToken) && !env.includes(SECRETS.jiraToken), '.ardai.env holds references only');
     assert.match(fs.readFileSync(path.join(target, '.git', 'info', 'exclude'), 'utf8'), /\.ardai\.env/);
     assert.deepEqual(registered, [[target, 'Demo']]);
+    assert.equal(await localHash(target), readLink(path.join(target, '.orchestrator')).hash, 'imported project equals the center definition');
+    assert.ok(!readFileSafe(path.join(target, '.ardai.local.json')).includes(SECRETS.gitToken));
     assert.equal(readLink(path.join(target, '.orchestrator')).revision, 1);
     await assert.rejects(importProject({ link: receiver, id: sent.id, password: PASSWORD, targetDir: target, askpassScript: askpass, register }), /nicht leer/);
     center.projects.put({ id: sent.id, name: 'Demo', open: { ...collected.open, remote: path.join(base, 'gibt-es-nicht') }, baseRevision: 1, by: { id: 'x', name: 'x' } });
@@ -156,4 +161,23 @@ test('center: project routes need a paired worker token and a worker cannot dele
       await assert.rejects(link.request('/cloud/v1/projects/delete', { id: 'x' }), /Unbekannte Adresse|Antwort 404/);
     } finally { link.stop(); }
   } finally { await center.close(); }
+});
+
+test('a new project revision nudges the other workers to sync, not the sender', async () => {
+  const center = await startCenter();
+  const got = { a: [], b: [] };
+  const mk = async (name, list) => {
+    const dir = tmp();
+    const link = createWorkerLink({ configFile: path.join(dir, 'c.json'), tokenFile: path.join(dir, 't'), defaultName: name, pollWaitMs: 200, onCommand: async ({ type }) => { list.push(type); return 'ok'; },
+      collect: { capabilities: () => ({}), status: () => ({}), tasks: () => [] } });
+    await link.connect({ url: center.url, code: center.registry.issueCode().code });
+    return link;
+  };
+  const a = await mk('a', got.a), b = await mk('b', got.b);
+  try {
+    await a.request('/cloud/v1/projects/put', { name: 'P', open: { remote: 'https://example.invalid/p.git' } });
+    const end = Date.now() + 3000; while (!got.b.length && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(got.b, ['sync-projects']); assert.deepEqual(got.a, []);
+    assert.equal(center.registry.list().find((w) => w.name === 'b').lastCommand, undefined, 'a nudge leaves no "last command" behind');
+  } finally { a.stop(); b.stop(); await center.close(); }
 });

@@ -52,7 +52,7 @@ export async function startCentral({ env = process.env } = {}) {
     page: page('jobs'), fragment: () => '',
     pages: { '/workers': page('workers'), '/projects': page('projects') },
     publicRoutes: (ctx) => center.handle(ctx),
-    getData: async (action) => { if (action === 'cloud') return center.overview(); if (action === 'cloud-projects') return { projects: projects.list() }; throw new Error('Unbekannte Abfrage.'); },
+    getData: async (action) => { if (action === 'cloud') return center.overview(); if (action === 'cloud-projects') { const workers = registry.list(); return { projects: projects.list().map((p) => ({ ...p, workers: workers.map((w) => { const s = (w.status?.projects || []).find((x) => x.id === p.id); return s ? { name: w.name, revision: s.revision, status: s.status, state: w.state } : null; }).filter(Boolean) })) }; } throw new Error('Unbekannte Abfrage.'); },
     onAction: async (action, body) => {
       if (action === 'cloud-pair-code') { const issued = registry.issueCode('ui'); return { message: 'Kopplungscode erzeugt (10 Minuten gültig).', data: issued }; }
       if (action === 'cloud-command') { registry.sendCommand(String(body.id), String(body.type), 'ui'); log.info(`Befehl ${body.type} für Worker ${String(body.id).slice(0, 8)} vorgemerkt`); return 'Befehl vorgemerkt; der Worker holt ihn in wenigen Sekunden ab.'; }

@@ -14,3 +14,11 @@ und braucht weder Agent-Logins noch Jira noch Git.
 
 Der Worker verbindet sich ausgehend (HTTPS); die Zentrale muss ihn nie erreichen. Ohne OIDC startet die Zentrale nur auf
 127.0.0.1 (lokaler Test); für Zugriff von außen verweigert sie den Start ohne Anmeldung.
+
+## Projekte
+
+Unter „Projekte“ stehen die Projekte, die Worker an die Zentrale gesendet haben (Name, Revision, Git-Remote, Ticketsystem, wer es
+zuletzt geändert hat, und welche Worker welche Revision haben). Git- und Jira-Zugangsdaten liegen hier nur verschlüsselt (AES-256-GCM, Schlüssel aus dem Passwort des Senders); die Zentrale kann sie nicht lesen.
+Löschen entfernt das Projekt nur aus der Zentrale, Worker behalten ihre Kopie. Ein Worker sendet und importiert Projekte im Reiter „Cloud“;
+eine neue Revision melden die Worker beim nächsten Statusbericht oder sofort nach einem Anstoß der Zentrale. Worker mit älterer Revision
+erscheinen als „veraltet“.

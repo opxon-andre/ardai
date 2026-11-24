@@ -39,7 +39,9 @@ import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
 import { createWorkerLink } from './lib/cloud/worker-link.mjs';
 import { buildCloudHtml } from './lib/cloud/ui.mjs';
-import { collectExport, sendProject, importProject, readLink } from './lib/cloud/project-transfer.mjs';
+import { collectExport, sendProject, importProject, updateProject, reconcile, readLink } from './lib/cloud/project-transfer.mjs';
+import { readProjectSettings, saveProjectSettings, provisionProject } from './lib/project-setup.mjs';
+import { buildProjectsHtml } from './lib/projects-ui.mjs';
 import { slugOf } from './lib/cloud/project-bundle.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
 import { openBrowser, cliLaunchers, agentNice, toLocalPath } from './lib/platform.mjs';
@@ -762,9 +764,11 @@ const cloudCapacity = () => Object.fromEntries(Object.entries(capacityNow() || {
 const cloudLink = createWorkerLink({
   configFile: path.join(runtimeDir, 'cloud.json'), tokenFile: path.join(runtimeDir, 'cloud-token'), defaultName: process.env.ARDAI_INSTANCE_ID || '', log,
   // Befehle der Zentrale (nur diese vier, siehe lib/cloud/protocol.mjs); "disconnect" erledigt die Verbindung selbst.
+  onProjects: (list) => cloudProjectSync(list),
   onCommand: async ({ type }) => {
     if (type === 'pause') { await sendOrApply('cloud-pause', [true]); return 'Pausiert: Laufendes wird beendet, es startet nichts Neues.'; }
     if (type === 'resume') { await sendOrApply('cloud-pause', [false]); return 'Fortgesetzt.'; }
+    if (type === 'sync-projects') { await cloudLink.refresh(); return 'Projekte abgeglichen.'; }
     if (type === 'stop-tasks') {
       const ids = cloudState().tasks.filter((x) => x.status === 'running').map((x) => x.id);
       if (!ids.length) return 'Es läuft nichts.';
@@ -790,7 +794,7 @@ const cloudLink = createWorkerLink({
       return {
         paused: fresh.cloudPaused === true,
         running: tasks.filter((x) => x.status === 'running').map((x) => ({ task: x.id, title: x.title, agent: x.assignedAgent || x.lastAgent || '', since: x.startedAt || null })),
-        agents, capacity: cloudCapacity(), queue: tasks.filter((x) => x.status === 'ready').length,
+        agents, projects: cloudProjectStates, capacity: cloudCapacity(), queue: tasks.filter((x) => x.status === 'ready').length,
         problems: [...agents.filter((a) => a.state === 'blocked').map((a) => `Agent ${a.name} gesperrt${a.blockedUntil ? ` bis ${a.blockedUntil}` : ''}`),
           ...(fresh.questions || []).filter((q) => q.blocking && !q.answer).slice(0, 5).map((q) => `Frage ${q.id} offen (${q.taskId})`)],
       };
@@ -799,12 +803,33 @@ const cloudLink = createWorkerLink({
   },
 });
 // Projekte der Zentrale (Senden/Importieren). Die Verbindung zur Zentrale und die Zugangsdaten bleiben in lib/cloud/project-transfer.mjs.
-const cloudFamilies = () => [...new Set(Object.keys(cloudState().agents || {}).map(cloudFamily))];
-const cloudExport = () => collectExport({ config, projectFile: project.projectFile, remote: remoteUrlOfRepo(), env: process.env, families: cloudFamilies() });
+const cloudExport = () => collectExport({ root: repoRoot, env: process.env });
+// Das geöffnete Projekt (auch unregistriert) und alle registrierten, jeweils mit ihrem Ordner für Laufzeitdaten.
+const localProjectEntries = () => [{ id: project.projectId, root: repoRoot, runtimeDir, name: cloudProjectName() }, ...projectList().filter((p) => p.id !== project.projectId)];
 function cloudLocalProjects() {
   const found = new Map();
-  for (const p of projectList()) { const link = readLink(p.runtimeDir); if (link?.id) found.set(link.id, { root: p.root, revision: link.revision }); }
+  for (const p of localProjectEntries()) { const link = readLink(p.runtimeDir); if (link?.id) found.set(link.id, { root: p.root, revision: link.revision, status: link.status || 'current', centerRevision: link.centerRevision || link.revision }); }
   return found;
+}
+// Abgleich der lokalen Projekte mit den Revisionen der Zentrale (kommt mit jeder Antwort auf den Statusbericht). Eine neue Fassung wird
+// übernommen, wenn lokal nichts geändert wurde und im geöffneten Projekt gerade nichts läuft; sonst nur gemeldet.
+let cloudProjectStates = [], projectSyncBusy = false;
+async function cloudProjectSync(centerList) {
+  if (projectSyncBusy) return;
+  projectSyncBusy = true;
+  try {
+    const states = [];
+    const busyHere = cloudState().tasks.some((x) => x.status === 'running');
+    for (const p of localProjectEntries()) {
+      const link = readLink(p.runtimeDir); if (!link?.id) continue;
+      let status;
+      try { status = await reconcile({ link: cloudLink, centerList, root: p.root, runtimeDir: p.runtimeDir, autoApply: p.id !== project.projectId || !busyHere, log: (m) => log.info(m) }); }
+      catch (error) { log.warn(`Projektabgleich ${p.name}: ${error.message}`); continue; }
+      const now = readLink(p.runtimeDir);
+      states.push({ id: link.id, name: p.name, revision: now?.revision || link.revision, status: status || 'current' });
+    }
+    cloudProjectStates = states;
+  } finally { projectSyncBusy = false; }
 }
 // Zustandswechsel sofort melden (Aufgabenstatus, neue offene Fragen); ein leichter Vergleich alle 5 Sekunden, nur wenn verbunden.
 let cloudSeen = null;
@@ -2165,7 +2190,7 @@ async function startUi({ open = false } = {}) {
     t,
     log,
     page: (token) => uiHtml(token, false),
-    pages: { '/cloud': (token) => buildCloudHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: cloudProjectName() }) },
+    pages: { '/projects': (token) => buildProjectsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: cloudProjectName() }), '/cloud': (token) => buildCloudHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: cloudProjectName() }) },
     agents: (token) => buildAgentsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     instances: (token) => buildInstancesHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     chatVisible,
@@ -2184,7 +2209,17 @@ async function startUi({ open = false } = {}) {
         const current = await chatPlan();
         return { ...chat.state(params.get('cid') || ''), available: current.available, reason: current.reason, model: current.model };
       }
-      if (action === 'cloud') return { ...cloudLink.snapshot(), paused: cloudState().cloudPaused === true, project: { name: cloudProjectName(), link: readLink(runtimeDir), has: cloudExport().has } };
+      if (action === 'cloud') return { ...cloudLink.snapshot(), paused: cloudState().cloudPaused === true, project: { name: cloudProjectName(), link: readLink(runtimeDir), has: (await cloudExport()).has } };
+      if (action === 'projects-config') {
+        const own = localProjectEntries();
+        return { base: path.dirname(repoRoot), projects: own.map((p) => ({ id: p.id, name: p.name, root: p.root, current: p.id === project.projectId, registered: projectList().some((r) => r.id === p.id) })) };
+      }
+      if (action === 'project-settings') {
+        const entry = localProjectEntries().find((p) => p.id === params.get('id'));
+        if (!entry) throw new Error('Projekt unbekannt.');
+        const settings = await readProjectSettings(entry.root, { inheritedEnv: entry.id === project.projectId ? process.env : null });
+        return { ...settings, id: entry.id, name: entry.name, current: entry.id === project.projectId, cloud: readLink(entry.runtimeDir) };
+      }
       if (action === 'cloud-projects') {
         const { projects } = await cloudLink.request('/cloud/v1/projects/list', {});
         const local = cloudLocalProjects(); const base = path.dirname(repoRoot);
@@ -2203,7 +2238,7 @@ async function startUi({ open = false } = {}) {
         return 'Mit der Zentrale verbunden.';
       }
       if (action === 'cloud-project-send') {
-        const sent = await sendProject({ link: cloudLink, runtimeDir, name: cloudProjectName(), collected: cloudExport(), password: body.password, includeSecrets: body.includeSecrets !== false });
+        const sent = await sendProject({ link: cloudLink, runtimeDir, name: cloudProjectName(), collected: await cloudExport(), password: body.password, includeSecrets: body.includeSecrets !== false });
         log.info(`Projekt ${sent.name} an die Zentrale gesendet: Revision ${sent.revision}${sent.secretsSent ? ', mit Zugangsdaten' : ''}`);
         return sent.changed ? `Gesendet: Revision ${sent.revision}${sent.secretsSent ? ' (mit Zugangsdaten)' : ''}.` : 'Keine Änderung: die Zentrale hat diesen Stand schon.';
       }
@@ -2213,6 +2248,37 @@ async function startUi({ open = false } = {}) {
         const done = await importProject({ link: cloudLink, id: String(body.id || ''), password: body.password, targetDir: path.resolve(path.dirname(repoRoot), dir),
           askpassScript: fileURLToPath(new URL('./docker/git-askpass.mjs', import.meta.url)), register: (root, name) => addProject(root, name), log: (message) => log.info(message) });
         return `${done.name} importiert nach ${done.root}. Es erscheint in der Projektliste und lässt sich dort öffnen.`;
+      }
+      if (action === 'cloud-project-update') {
+        const local = cloudLocalProjects().get(String(body.id || ''));
+        if (!local) throw new Error('Dieses Projekt ist hier nicht eingerichtet.');
+        const entry = localProjectEntries().find((p) => p.root === local.root);
+        const done = await updateProject({ link: cloudLink, id: String(body.id), root: entry.root, runtimeDir: entry.runtimeDir, log: (m) => log.info(m) });
+        return `Auf Revision ${done.revision} aktualisiert${entry.id === project.projectId ? ' (wirkt nach „Neu laden“)' : ''}.`;
+      }
+      if (action === 'project-settings-save') {
+        const entry = localProjectEntries().find((p) => p.id === String(body.id || ''));
+        if (!entry) throw new Error('Projekt unbekannt.');
+        const done = await saveProjectSettings(entry.root, { name: entry.name, remote: body.remote, baseBranch: body.baseBranch, integrationBranch: body.integrationBranch, tracker: body.tracker, agents: body.agents, credentials: body.credentials },
+          { askpassScript: fileURLToPath(new URL('./docker/git-askpass.mjs', import.meta.url)) });
+        log.info(`Projekt ${entry.name}: Einstellungen gespeichert${done.credentialsWritten.length ? ` (Zugangsdaten: ${done.credentialsWritten.join(', ')})` : ''}`);
+        return `Gespeichert.${entry.id === project.projectId ? ' Änderungen wirken nach „Neu laden“ oder einem Neustart.' : ' Wirkt beim nächsten Öffnen des Projekts.'}`;
+      }
+      if (action === 'project-create') {
+        const name = String(body.name || '').trim(); if (!name) throw new Error('Projektname angeben.');
+        const dir = String(body.dir || '').trim(); if (!dir) throw new Error('Zielordner angeben.');
+        const done = await provisionProject({ name, remote: body.remote, credentials: body.credentials || {}, targetDir: path.resolve(path.dirname(repoRoot), dir),
+          askpassScript: fileURLToPath(new URL('./docker/git-askpass.mjs', import.meta.url)), register: (root, n) => addProject(root, n), log: (m) => log.info(m) });
+        return `${done.name} angelegt in ${done.root}.`;
+      }
+      if (action === 'project-register') {
+        const added = addProject(path.resolve(path.dirname(repoRoot), String(body.root || '').trim()), String(body.name || '').trim());
+        return `${added.name} eingetragen.`;
+      }
+      if (action === 'project-unregister') {
+        if (String(body.id) === project.projectId) throw new Error('Das geöffnete Projekt lässt sich hier nicht entfernen.');
+        removeProject(String(body.id));
+        return 'Aus der Projektliste entfernt (Dateien bleiben).';
       }
       if (action === 'cloud-resume') return sendOrApply('cloud-pause', [false]);
       if (action === 'cloud-disconnect') { await cloudLink.disconnect(); return 'Verbindung getrennt.'; }
