@@ -138,3 +138,13 @@ test('reconcile: current, ahead, outdated (applied on request), conflict, remove
   assert.equal(await reconcile({ link, centerList: list(3), root, runtimeDir: runtime, autoApply: true }), 'conflict', 'a locally changed project is never overwritten automatically');
   assert.equal((await readOpen(root)).baseBranch, 'mine');
 });
+
+test('reconcile: a project that waits for acceptance is not compared and not marked removed', async () => {
+  const { root } = makeProject();
+  const runtime = path.join(root, '.orchestrator'); const id = '33333333-3333-4333-8333-333333333333';
+  writeLink(runtime, { id, revision: 1, hash: await localHash(root), name: 'P', status: 'current', centerStatus: 'pending' });
+  assert.equal(await reconcile({ link: {}, centerList: [{ id, revision: 1, status: 'pending' }], root, runtimeDir: runtime }), 'pending');
+  assert.equal(readLink(runtime).centerStatus, 'pending');
+  assert.equal(await reconcile({ link: {}, centerList: [{ id, revision: 1, status: 'accepted' }], root, runtimeDir: runtime }), 'current');
+  assert.equal(readLink(runtime).centerStatus, 'accepted');
+});

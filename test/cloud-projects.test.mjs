@@ -64,7 +64,13 @@ test('store: revisions, stale base is refused, secrets are kept on update, survi
   const store = createProjectStore({ file });
   const env1 = encryptSecrets(SECRETS, PASSWORD);
   const a = store.put({ name: 'Alpha', open: { remote: 'https://example.invalid/a.git', baseBranch: 'main' }, secrets: env1, by });
-  assert.equal(a.revision, 1); assert.equal(a.changed, true);
+  assert.equal(a.revision, 1); assert.equal(a.changed, true); assert.equal(a.status, 'pending');
+  assert.deepEqual(store.list({ accepted: true }), [], 'pending projects are not offered to workers');
+  assert.throws(() => store.accept(a.id, 'wrong password!!'), /Passwort falsch/);
+  assert.equal(store.get(a.id).status, 'pending');
+  assert.equal(store.accept(a.id, PASSWORD, 'andre').status, 'accepted');
+  assert.equal(store.list({ accepted: true }).length, 1); assert.equal(store.get(a.id).acceptedBy, 'andre');
+  assert.throws(() => store.accept('11111111-1111-4111-8111-111111111111', ''), /unbekannt/);
   assert.throws(() => store.put({ name: 'alpha', open: {}, by }), (e) => e.code === 'exists');
   const same = store.put({ id: a.id, name: 'Alpha', open: { remote: 'https://example.invalid/a.git', baseBranch: 'main' }, baseRevision: 1, by });
   assert.equal(same.changed, false); assert.equal(same.revision, 1);
@@ -113,12 +119,16 @@ test('send and import through the center: encrypted in transit, files 0600, clon
     assert.equal(readLink(runtimeA).id, sent.id);
     const stored = JSON.stringify(center.projects.get(sent.id));
     assert.ok(!stored.includes(SECRETS.gitToken) && !stored.includes(SECRETS.jiraToken), 'center never sees the credentials in clear text');
+    assert.equal(sent.status, 'pending'); assert.equal(readLink(runtimeA).centerStatus, 'pending');
     assert.equal((await sendProject({ link: sender, runtimeDir: runtimeA, name: 'Demo', collected, password: PASSWORD, includeSecrets: false })).changed, false);
     const list = (await receiver.request('/cloud/v1/projects/list', {})).projects;
     assert.equal(list.length, 1); assert.equal(list[0].hasSecrets, true);
     assert.equal(list[0].updatedBy.name, 'sender');
 
     const base = tmp(); const target = path.join(base, 'demo');
+    await assert.rejects(importProject({ link: receiver, id: sent.id, password: PASSWORD, targetDir: path.join(base, 'early'), askpassScript: askpass, register: () => ({}) }), /wartet noch auf die Annahme/);
+    assert.throws(() => center.projects.accept(sent.id, 'wrong password!!'), /Passwort falsch/);
+    center.projects.accept(sent.id, PASSWORD, 'andre');
     const registered = [];
     const register = (root, name) => { registered.push([root, name]); return { runtimeDir: path.join(root, '.orchestrator') }; };
     const readFileSafe = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
@@ -175,7 +185,10 @@ test('a new project revision nudges the other workers to sync, not the sender', 
   };
   const a = await mk('a', got.a), b = await mk('b', got.b);
   try {
-    await a.request('/cloud/v1/projects/put', { name: 'P', open: { remote: 'https://example.invalid/p.git' } });
+    const first = (await a.request('/cloud/v1/projects/put', { name: 'P', open: { remote: 'https://example.invalid/p.git' } })).project;
+    await new Promise((r) => setTimeout(r, 400)); assert.deepEqual(got.b, [], 'a pending submission does not nudge anyone');
+    center.projects.accept(first.id, '');
+    await a.request('/cloud/v1/projects/put', { id: first.id, baseRevision: 1, name: 'P', open: { remote: 'https://example.invalid/p.git', baseBranch: 'dev' } });
     const end = Date.now() + 3000; while (!got.b.length && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(got.b, ['sync-projects']); assert.deepEqual(got.a, []);
     assert.equal(center.registry.list().find((w) => w.name === 'b').lastCommand, undefined, 'a nudge leaves no "last command" behind');

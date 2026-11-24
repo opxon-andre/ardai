@@ -827,7 +827,7 @@ async function cloudProjectSync(centerList) {
       try { status = await reconcile({ link: cloudLink, centerList, root: p.root, runtimeDir: p.runtimeDir, autoApply: p.id !== project.projectId || !busyHere, log: (m) => log.info(m) }); }
       catch (error) { log.warn(`Projektabgleich ${p.name}: ${error.message}`); continue; }
       const now = readLink(p.runtimeDir);
-      states.push({ id: link.id, name: p.name, revision: now?.revision || link.revision, status: status || 'current' });
+      states.push({ id: link.id, name: p.name, revision: now?.revision || link.revision, status: status === 'pending' ? 'current' : (status || 'current') });
     }
     cloudProjectStates = states;
   } finally { projectSyncBusy = false; }
