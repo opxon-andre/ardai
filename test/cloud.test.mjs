@@ -191,3 +191,12 @@ test('worker state shows paused', () => {
   const w = { lastSeenAt: new Date().toISOString(), status: { paused: true, running: [{ task: 'A' }], agents: [], problems: [] } };
   assert.equal(workerState(w), 'paused');
 });
+
+test('plain http to a foreign host is flagged as insecure, localhost is not', async () => {
+  const { isInsecureUrl } = await import('../lib/cloud/worker-link.mjs');
+  assert.equal(isInsecureUrl('http://ardai.example.com'), true);
+  assert.equal(isInsecureUrl('http://192.168.1.5:4711'), true);
+  assert.equal(isInsecureUrl('http://127.0.0.1:4711'), false);
+  assert.equal(isInsecureUrl('http://localhost:4711'), false);
+  assert.equal(isInsecureUrl('https://ardai.example.com'), false);
+});
