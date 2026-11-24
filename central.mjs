@@ -14,6 +14,7 @@ import { makeT } from './lib/i18n.mjs';
 import { log, installProcessDiagnostics } from './lib/util.mjs';
 import { DEFAULT_BRAND } from './lib/brand.mjs';
 import { createRegistry } from './lib/cloud/registry.mjs';
+import { createProjectStore } from './lib/cloud/project-store.mjs';
 import { createCenterApi } from './lib/cloud/center.mjs';
 import { buildCenterHtml } from './lib/cloud/ui.mjs';
 
@@ -42,23 +43,25 @@ export async function startCentral({ env = process.env } = {}) {
   if (auth) log(`Anmeldung aktiv: ${[auth.config.adminPassword && 'lokaler Admin', auth.oidc && `OIDC (${auth.config.oidc.issuer}, Gruppe ${auth.config.oidc.group})`].filter(Boolean).join(' + ')}`);
 
   const registry = createRegistry({ file: path.join(dataDir, 'cloud-registry.json') });
-  const center = createCenterApi({ registry, log });
+  const projects = createProjectStore({ file: path.join(dataDir, 'cloud-projects.json') });
+  const center = createCenterApi({ registry, projects, log });
   const page = (view) => (tok) => buildCenterHtml({ token: tok, view, brand, language });
 
   const server = await startServer({
     ...ui, auth, token, t, log,
     page: page('jobs'), fragment: () => '',
-    pages: { '/workers': page('workers') },
+    pages: { '/workers': page('workers'), '/projects': page('projects') },
     publicRoutes: (ctx) => center.handle(ctx),
-    getData: async (action) => { if (action === 'cloud') return center.overview(); throw new Error('Unbekannte Abfrage.'); },
+    getData: async (action) => { if (action === 'cloud') return center.overview(); if (action === 'cloud-projects') return { projects: projects.list() }; throw new Error('Unbekannte Abfrage.'); },
     onAction: async (action, body) => {
       if (action === 'cloud-pair-code') { const issued = registry.issueCode('ui'); return { message: 'Kopplungscode erzeugt (10 Minuten gültig).', data: issued }; }
       if (action === 'cloud-command') { registry.sendCommand(String(body.id), String(body.type), 'ui'); log.info(`Befehl ${body.type} für Worker ${String(body.id).slice(0, 8)} vorgemerkt`); return 'Befehl vorgemerkt; der Worker holt ihn in wenigen Sekunden ab.'; }
+      if (action === 'cloud-project-delete') { if (!projects.remove(String(body.id))) throw new Error('Projekt unbekannt.'); log.info(`Projekt ${String(body.id).slice(0, 8)} gelöscht`); return 'Projekt gelöscht. Worker behalten ihre lokale Kopie.'; }
       if (action === 'cloud-remove') { if (!registry.remove(String(body.id))) throw new Error('Worker unbekannt.'); return 'Worker entfernt.'; }
       throw new Error('Aktion nicht verfügbar.');
     },
   });
-  const stop = () => { registry.flush(); server.server.close(); };
+  const stop = () => { registry.flush(); projects.flush(); server.server.close(); };
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { stop(); process.exit(0); });
   log(`ardai cloud (Zentrale) läuft auf Port ${server.port}; Daten in ${dataDir}`);
   if (!auth) log(`Ohne Anmeldung: ${server.url}`);

@@ -39,6 +39,8 @@ import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
 import { createWorkerLink } from './lib/cloud/worker-link.mjs';
 import { buildCloudHtml } from './lib/cloud/ui.mjs';
+import { collectExport, sendProject, importProject, readLink } from './lib/cloud/project-transfer.mjs';
+import { slugOf } from './lib/cloud/project-bundle.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
 import { openBrowser, cliLaunchers, agentNice, toLocalPath } from './lib/platform.mjs';
 import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
@@ -796,6 +798,14 @@ const cloudLink = createWorkerLink({
     tasks: () => cloudState().tasks.filter((x) => !x.archivedAt).map((x) => ({ id: x.id, title: x.title, status: x.status, agent: x.assignedAgent || x.lastAgent || '', project: cloudProjectName(), branch: x.branch || '', note: x.lastNote || '', updatedAt: x.updatedAt || null })),
   },
 });
+// Projekte der Zentrale (Senden/Importieren). Die Verbindung zur Zentrale und die Zugangsdaten bleiben in lib/cloud/project-transfer.mjs.
+const cloudFamilies = () => [...new Set(Object.keys(cloudState().agents || {}).map(cloudFamily))];
+const cloudExport = () => collectExport({ config, projectFile: project.projectFile, remote: remoteUrlOfRepo(), env: process.env, families: cloudFamilies() });
+function cloudLocalProjects() {
+  const found = new Map();
+  for (const p of projectList()) { const link = readLink(p.runtimeDir); if (link?.id) found.set(link.id, { root: p.root, revision: link.revision }); }
+  return found;
+}
 // Zustandswechsel sofort melden (Aufgabenstatus, neue offene Fragen); ein leichter Vergleich alle 5 Sekunden, nur wenn verbunden.
 let cloudSeen = null;
 function cloudWatch() {
@@ -2174,7 +2184,12 @@ async function startUi({ open = false } = {}) {
         const current = await chatPlan();
         return { ...chat.state(params.get('cid') || ''), available: current.available, reason: current.reason, model: current.model };
       }
-      if (action === 'cloud') return { ...cloudLink.snapshot(), paused: cloudState().cloudPaused === true };
+      if (action === 'cloud') return { ...cloudLink.snapshot(), paused: cloudState().cloudPaused === true, project: { name: cloudProjectName(), link: readLink(runtimeDir), has: cloudExport().has } };
+      if (action === 'cloud-projects') {
+        const { projects } = await cloudLink.request('/cloud/v1/projects/list', {});
+        const local = cloudLocalProjects(); const base = path.dirname(repoRoot);
+        return { projects: projects.map((p) => ({ ...p, local: local.get(p.id) || null, suggestedDir: path.join(base, slugOf(p.name)) })) };
+      }
       if (action === 'agent-login') { if (params.get('refresh') === '1') { await agentLogin.refresh(); await usageProbe.refresh(); } return agentLogin.snapshot(); }
       if (action === 'ollama') return describeOllama({ config, settings: readSettings(runtimeDir), probe: ollamaProbe, refresh: params.get('refresh') === '1' });
       if (action === 'drafts') return draftOverview();
@@ -2186,6 +2201,18 @@ async function startUi({ open = false } = {}) {
         if (body.refresh === true) { await cloudLink.refresh(); return 'Gemeldet.'; }
         await cloudLink.connect({ url: body.url, code: body.code });
         return 'Mit der Zentrale verbunden.';
+      }
+      if (action === 'cloud-project-send') {
+        const sent = await sendProject({ link: cloudLink, runtimeDir, name: cloudProjectName(), collected: cloudExport(), password: body.password, includeSecrets: body.includeSecrets !== false });
+        log.info(`Projekt ${sent.name} an die Zentrale gesendet: Revision ${sent.revision}${sent.secretsSent ? ', mit Zugangsdaten' : ''}`);
+        return sent.changed ? `Gesendet: Revision ${sent.revision}${sent.secretsSent ? ' (mit Zugangsdaten)' : ''}.` : 'Keine Änderung: die Zentrale hat diesen Stand schon.';
+      }
+      if (action === 'cloud-project-import') {
+        const dir = String(body.dir || '').trim();
+        if (!dir) throw new Error('Zielordner angeben.');
+        const done = await importProject({ link: cloudLink, id: String(body.id || ''), password: body.password, targetDir: path.resolve(path.dirname(repoRoot), dir),
+          askpassScript: fileURLToPath(new URL('./docker/git-askpass.mjs', import.meta.url)), register: (root, name) => addProject(root, name), log: (message) => log.info(message) });
+        return `${done.name} importiert nach ${done.root}. Es erscheint in der Projektliste und lässt sich dort öffnen.`;
       }
       if (action === 'cloud-resume') return sendOrApply('cloud-pause', [false]);
       if (action === 'cloud-disconnect') { await cloudLink.disconnect(); return 'Verbindung getrennt.'; }

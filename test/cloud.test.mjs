@@ -139,7 +139,7 @@ test('center api rejects bad requests', async () => {
 test('center and worker pages render safely and the center needs no worker navigation', async () => {
   const { buildCenterHtml, buildCloudHtml } = await import('../lib/cloud/ui.mjs');
   const token = 'tok&<x>';
-  for (const view of ['jobs', 'workers']) {
+  for (const view of ['jobs', 'workers', 'projects']) {
     const html = buildCenterHtml({ token, view });
     assert.match(html, /ardai cloud/);
     assert.doesNotMatch(html, /href="requirements/);
