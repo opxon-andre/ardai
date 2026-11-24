@@ -45,3 +45,4 @@ todo/
 
 # Private deployment notes (the public CONTAINER.md is the generic version)
 CONTAINER.local.md
+!deploy/central/compose.yaml

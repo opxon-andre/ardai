@@ -1,0 +1,32 @@
+# ardai cloud (Zentrale): derselbe Image wie der Worker, gestartet mit ARDAI_ROLE=central.
+# Die Zentrale braucht keine Agent-Logins, kein Jira und kein Git. Dateien: compose.yaml und .env (aus .env.example) in
+# ein Verzeichnis auf den Server kopieren, dort `docker compose up -d`. Daten (Worker-Verzeichnis) liegen in ./data,
+# Secrets (nur lesend) in ./secrets: dort die Datei oidc_client mit dem Client-Geheimnis ablegen.
+services:
+  ardai-cloud:
+    image: ${ARDAI_IMAGE:-registry.opxon.com/ardai:latest}
+    container_name: ardai-cloud
+    init: true
+    restart: unless-stopped
+    user: "${ARDAI_UID:-1000}:${ARDAI_GID:-1000}"
+    working_dir: /data
+    ports:
+      # Standard: nur lokal, davor der Reverse-Proxy mit TLS (z. B. ardai.opxon.com). Für direkten Zugriff ARDAI_BIND=0.0.0.0.
+      - "${ARDAI_BIND:-127.0.0.1}:${ARDAI_CENTRAL_PORT:-4711}:4711"
+    environment:
+      ARDAI_ROLE: central
+      ARDAI_DATA_DIR: /data
+      ARDAI_UI_HOST: 0.0.0.0
+      ARDAI_UI_PORT: "4711"
+      ARDAI_UI_ALLOWED_HOSTS: ${ARDAI_UI_ALLOWED_HOSTS:?Set ARDAI_UI_ALLOWED_HOSTS, e.g. ardai.opxon.com}
+      ARDAI_PUBLIC_URL: ${ARDAI_PUBLIC_URL:?Set ARDAI_PUBLIC_URL, e.g. https://ardai.opxon.com}
+      ARDAI_SECRETS_PATH: /run/secrets
+      ARDAI_OIDC_ISSUER: ${ARDAI_OIDC_ISSUER:-}
+      ARDAI_OIDC_CLIENT_ID: ${ARDAI_OIDC_CLIENT_ID:-ardai}
+      ARDAI_OIDC_CLIENT_SECRET_FILE: ${ARDAI_OIDC_CLIENT_SECRET_FILE:-oidc_client}
+      ARDAI_OIDC_GROUP: ${ARDAI_OIDC_GROUP:-ardai-cloud}
+      ARDAI_OIDC_GROUPS_CLAIM: ${ARDAI_OIDC_GROUPS_CLAIM:-}
+      ARDAI_LANGUAGE: ${ARDAI_LANGUAGE:-de}
+    volumes:
+      - ./data:/data
+      - ./secrets:/run/secrets:ro
