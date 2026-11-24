@@ -7,6 +7,7 @@ import { buildInstancesHtml } from '../lib/instances-ui.mjs';
 import { buildSettingsHtml } from '../lib/settings-ui.mjs';
 import { buildChatHtml } from '../lib/chat-ui.mjs';
 import { buildAgentsHtml } from '../lib/agents-ui.mjs';
+import { buildCloudHtml, buildCenterHtml } from '../lib/cloud/ui.mjs';
 import { makeT } from '../lib/i18n.mjs';
 
 test('all pages share authenticated navigation with exactly one active page and the same project context', () => {
@@ -18,6 +19,7 @@ test('all pages share authenticated navigation with exactly one active page and 
     ['settings', buildSettingsHtml(options)],
     ['chat', buildChatHtml(options)],
     ['agents', buildAgentsHtml(options)],
+    ['cloud', buildCloudHtml(options)],
     ['instances', buildInstancesHtml(options)],
     ['help', buildHelpHtml(options)],
   ];
@@ -26,7 +28,7 @@ test('all pages share authenticated navigation with exactly one active page and 
     assert.equal(navs.length, 1, activePath);
     const nav = navs[0][1];
     assert.equal((nav.match(/aria-current="page"/g) || []).length, 1);
-    for (const path of ['./', 'requirements', 'settings', 'help']) {
+    for (const path of ['./', 'requirements', 'cloud', 'settings', 'help']) {
       assert.ok(nav.includes(`href="${path}?t=${encodeURIComponent(token)}"`));
     }
     // Unterseiten von "Einstellungen" teilen sich den Hauptreiter und haben einen eigenen Unterpunkt.

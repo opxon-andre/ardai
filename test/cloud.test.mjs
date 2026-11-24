@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRegistry } from '../lib/cloud/registry.mjs';
+import { createCenterApi } from '../lib/cloud/center.mjs';
+import { createWorkerLink, normalizeCenterUrl } from '../lib/cloud/worker-link.mjs';
+import { cleanStatus, cleanTasks, cleanCapabilities, workerState, UNREACHABLE_AFTER_MS } from '../lib/cloud/protocol.mjs';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ardai-cloud-'));
+const readText = (req, limit = 256_000) => new Promise((resolve, reject) => { let d = ''; req.on('data', (c) => { d += c; if (d.length > limit) reject(new Error('Body too large')); }); req.on('end', () => resolve(d)); });
+
+async function startCenter(registry) {
+  const api = createCenterApi({ registry });
+  const server = http.createServer(async (req, res) => {
+    const send = (code, body, type = 'text/plain') => { res.writeHead(code, { 'Content-Type': type }); res.end(body); };
+    if (!(await api.handle({ req, res, pathname: new URL(req.url, 'http://x').pathname, send, readText }))) send(404, 'nf');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { api, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
+}
+
+const collect = {
+  capabilities: () => ({ agents: [{ name: 'claude', family: 'claude' }, { name: 'codex', family: 'codex' }], projects: [{ name: 'StreamWyse', tracker: 'jira', ticketKey: 'DEV', git: 'https://example.invalid/x.git' }] }),
+  status: () => ({ running: [{ task: 'DEV-1', title: 'Login', agent: 'claude', since: '2026-11-24T10:00:00Z' }], agents: [{ name: 'claude', family: 'claude', state: 'busy' }] }),
+  tasks: () => [{ id: 'DEV-1', title: 'Login', status: 'running', agent: 'claude', project: 'StreamWyse', branch: 'task/dev-1' }, { id: 'DEV-2', title: 'Logout', status: 'ready' }],
+};
+
+test('protocol: unknown and oversized input is cleaned, not trusted', () => {
+  const s = cleanStatus({ running: Array.from({ length: 80 }, (_, i) => ({ task: `T${i}`, title: 'x'.repeat(999) })), agents: [{ name: 'a', family: 'Bad Family!' }], problems: ['p'], capacity: { claude: { fiveHourPercent: 'abc', weekPercent: 12 }, 'BAD KEY': {} } });
+  assert.equal(s.running.length, 50);
+  assert.equal(s.running[0].title.length, 200);
+  assert.equal(s.agents[0].family, '');
+  assert.equal(s.capacity.claude.fiveHourPercent, null);
+  assert.equal(s.capacity.claude.weekPercent, 12);
+  assert.equal(Object.keys(s.capacity).length, 1);
+  assert.deepEqual(cleanTasks('nope'), []);
+  assert.equal(cleanTasks([{ id: '' }, { id: 'A', status: 'ready' }]).length, 1);
+  assert.deepEqual(cleanCapabilities({ agents: [{ name: 'c', family: 'claude' }, { name: 'd', family: 'claude' }] }).families, { claude: 2 });
+});
+
+test('workerState: idle, working, problem, unreachable, blocked', () => {
+  const t = Date.now();
+  const w = (extra) => ({ lastSeenAt: new Date(t).toISOString(), status: { running: [], agents: [], problems: [] }, ...extra });
+  assert.equal(workerState(w({}), t), 'idle');
+  assert.equal(workerState(w({ status: { running: [{ task: 'A' }], agents: [], problems: [] } }), t), 'working');
+  assert.equal(workerState(w({ status: { running: [], agents: [{ state: 'blocked' }], problems: [] } }), t), 'problem');
+  assert.equal(workerState(w({}), t + UNREACHABLE_AFTER_MS + 1), 'unreachable');
+  assert.equal(workerState(w({ blocked: true }), t), 'blocked');
+  assert.equal(workerState({ status: null }, t), 'unreachable');
+});
+
+test('registry: pairing code is single-use, token only stored hashed, revoke works', () => {
+  const dir = tmp(); const file = path.join(dir, 'cloud.json');
+  const registry = createRegistry({ file });
+  const { code } = registry.issueCode('andre');
+  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  const id = '11111111-1111-4111-8111-111111111111';
+  assert.throws(() => registry.pair({ code: 'AAAA-AAAA', workerId: id, name: 'w' }), /ungültig/);
+  const { token } = registry.pair({ code: code.toLowerCase(), workerId: id, name: 'wsl' });
+  assert.throws(() => registry.pair({ code, workerId: id, name: 'wsl' }), /ungültig/, 'code is single-use');
+  assert.equal(registry.authenticate(token), id);
+  assert.equal(registry.authenticate(`${token}x`), null);
+  assert.equal(registry.authenticate(''), null);
+  registry.flush();
+  const stored = fs.readFileSync(file, 'utf8');
+  assert.ok(!stored.includes(token), 'token is not stored in clear text');
+  assert.ok(!JSON.stringify(registry.list()).includes('tokenHash'));
+  assert.equal(createRegistry({ file }).authenticate(token), id, 'survives restart');
+  registry.remove(id);
+  assert.equal(registry.authenticate(token), null);
+  assert.throws(() => registry.pair({ code: registry.issueCode().code, workerId: 'nope', name: 'x' }), /workerId/);
+});
+
+test('worker link and center: pair, report, overview, events, revoke', async () => {
+  const registry = createRegistry({}); const center = await startCenter(registry);
+  const dir = tmp();
+  const link = createWorkerLink({ configFile: path.join(dir, 'c.json'), tokenFile: path.join(dir, 'token'), collect, defaultName: 'wsl-worker', statusMs: 60_000, tasksMs: 60_000 });
+  try {
+    assert.equal(link.snapshot().connected, false);
+    await assert.rejects(link.connect({ url: center.url, code: 'ZZZZ-ZZZZ' }), /ungültig/);
+    assert.equal(link.snapshot().configured, false, 'failed pairing leaves no half state');
+    const { code } = registry.issueCode('me');
+    const snap = await link.connect({ url: `${center.url}/`, code });
+    assert.equal(snap.connected, true);
+    assert.ok(fs.statSync(path.join(dir, 'token')).size > 20);
+    const o = center.api.overview();
+    assert.equal(o.workers.length, 1);
+    assert.equal(o.workers[0].name, 'wsl-worker');
+    assert.equal(o.workers[0].state, 'working');
+    assert.deepEqual(o.workers[0].capabilities.families, { claude: 1, codex: 1 });
+    assert.equal(o.jobs.length, 2);
+    const running = o.jobs.find((j) => j.id === 'DEV-1');
+    assert.equal(running.status, 'running'); assert.equal(running.worker, 'wsl-worker'); assert.equal(running.project, 'StreamWyse');
+    link.notify('question', 'DEV-2', 'Frage offen');
+    await new Promise((r) => setTimeout(r, 1300));
+    assert.equal(registry.list()[0].events[0].kind, 'question');
+    registry.remove(registry.list()[0].id);
+    await link.refresh();
+    assert.equal(link.snapshot().revoked, true);
+    assert.match(link.snapshot().lastError, /widerrufen/);
+  } finally { link.stop(); await center.close(); }
+});
+
+test('worker keeps working when the center is gone; disconnect forgets token and address but keeps the id', async () => {
+  const dir = tmp(); const registry = createRegistry({}); const center = await startCenter(registry);
+  const link = createWorkerLink({ configFile: path.join(dir, 'c.json'), tokenFile: path.join(dir, 't'), collect, timeoutMs: 500 });
+  await link.connect({ url: center.url, code: registry.issueCode().code });
+  await center.close();
+  await link.refresh();
+  assert.equal(link.snapshot().connected, true);
+  assert.ok(link.snapshot().lastError, 'error is shown');
+  const id = link.snapshot().workerId;
+  await link.disconnect();
+  assert.equal(link.snapshot().configured, false);
+  assert.equal(link.snapshot().workerId, id);
+  assert.equal(fs.existsSync(path.join(dir, 't')), false);
+  assert.equal(createWorkerLink({ configFile: path.join(dir, 'c.json'), tokenFile: path.join(dir, 't'), collect }).snapshot().workerId, id, 'id survives restart');
+});
+
+test('center api rejects bad requests', async () => {
+  const registry = createRegistry({}); const center = await startCenter(registry);
+  try {
+    const post = (p, body, headers = {}) => fetch(`${center.url}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+    assert.equal((await post('/cloud/v1/report', { type: 'status' })).status, 401);
+    assert.equal((await post('/cloud/v1/report', { type: 'status' }, { Authorization: 'Bearer ardc_abcdefghijklmnopqrstuvwxyz' })).status, 401);
+    assert.equal((await post('/cloud/v1/pair', '{oops')).status, 400);
+    assert.equal((await post('/cloud/v1/pair', [1])).status, 400);
+    assert.equal((await post('/cloud/v1/other', {})).status, 404);
+    assert.equal((await fetch(`${center.url}/cloud/v1/report`)).status, 405);
+    assert.equal((await post('/cloud/v1/pair', 'x'.repeat(700_000))).status, 413);
+  } finally { await center.close(); }
+  assert.throws(() => normalizeCenterUrl('ftp://x'), /http/);
+  assert.equal(normalizeCenterUrl('https://ardai.example/base/?a=1#x'), 'https://ardai.example/base');
+});
+
+test('center and worker pages render safely and the center needs no worker navigation', async () => {
+  const { buildCenterHtml, buildCloudHtml } = await import('../lib/cloud/ui.mjs');
+  const token = 'tok&<x>';
+  for (const view of ['jobs', 'workers']) {
+    const html = buildCenterHtml({ token, view });
+    assert.match(html, /ardai cloud/);
+    assert.doesNotMatch(html, /href="requirements/);
+    assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
+    assert.ok(!html.includes('tok&<x>'), 'token is escaped');
+    assert.match(html, /"token":"tok&.+x>/, 'token encoded in config');
+    assert.ok(html.includes('tok%26%3Cx%3E'), 'token encoded in links');
+  }
+  assert.match(buildCenterHtml({ token, view: 'workers' }), /id="pair"/);
+  assert.match(buildCloudHtml({ token }), /deploy\/central/);
+});

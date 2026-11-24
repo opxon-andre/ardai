@@ -37,6 +37,8 @@ import { planStart, startObstacles, startBoosts, formatTree } from './lib/task-s
 import { EMBED_SCRIPT, embedCachePath, embedOptions, parseEmbedSummary, describeEmbedSummary, needsEmbedding, externalRefreshRunning } from './lib/code-graph-embed.mjs';
 import { SourceActionQueue } from './lib/source-queue.mjs';
 import { startServer } from './lib/server.mjs';
+import { createWorkerLink } from './lib/cloud/worker-link.mjs';
+import { buildCloudHtml } from './lib/cloud/ui.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
 import { openBrowser, cliLaunchers, agentNice, toLocalPath } from './lib/platform.mjs';
 import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
@@ -744,6 +746,57 @@ const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 // Einstellungen (Oberfläche) und Erreichbarkeit/Modellprüfung: fehlt Ollama oder das Modell, bleibt die Frage wie bisher offen.
 const ollamaProbe = createProbe();
 // Anmeldung der Agenten über die Weboberfläche (Einstellungen > Anmeldung); der Status steht auch in den Kacheln der Steuerungsseite.
+// ---- ardai cloud (Worker-Seite) ----
+// Verbindung zur Zentrale: ausgehend, optional, ohne Wirkung auf den Standalone-Betrieb. Gemeldet werden nur Anzeigedaten
+// (Fähigkeiten, Stand, Aufgabenliste); Zugangsdaten und Tickettexte verlassen den Worker nicht.
+const cloudProjectName = () => projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot);
+const cloudState = () => (isRunner ? state : loadState(stateFile));
+const cloudFamily = (name) => agentKind(name, config.agents);
+const cloudCapacity = () => Object.fromEntries(Object.entries(capacityNow() || {}).map(([kind, c]) => {
+  const windows = c?.windows || [];
+  const first = windows[0], rest = windows.slice(1).find((w) => typeof w.percent === 'number');
+  return [kind, { fiveHourPercent: typeof first?.percent === 'number' ? first.percent : null, weekPercent: typeof rest?.percent === 'number' ? rest.percent : null, resetAt: first?.resetsAt ? new Date(first.resetsAt).toISOString() : null }];
+}));
+const cloudLink = createWorkerLink({
+  configFile: path.join(runtimeDir, 'cloud.json'), tokenFile: path.join(runtimeDir, 'cloud-token'), defaultName: process.env.ARDAI_INSTANCE_ID || '', log,
+  collect: {
+    capabilities: () => {
+      const agents = Object.keys(cloudState().agents || {}).map((name) => ({ name, family: cloudFamily(name) }));
+      const remote = (remoteUrlOfRepo() || '').replace(/\/\/[^@/\s]*@/, '//');
+      return { agents, trackers: config.source ? [{ type: config.source.type || 'jira', site: config.source.cloudId || '' }] : [],
+        projects: [{ name: cloudProjectName(), tracker: config.source?.type || '', ticketKey: '', git: remote, families: [...new Set(agents.map((a) => a.family))] }] };
+    },
+    status: () => {
+      const fresh = cloudState(); const now = Date.now();
+      const tasks = fresh.tasks.filter((x) => !x.archivedAt);
+      const agents = Object.entries(fresh.agents || {}).map(([name, a]) => {
+        const blocked = a.blockedUntil && Date.parse(a.blockedUntil) > now;
+        return { name, family: cloudFamily(name), state: a.runningTask ? 'busy' : blocked ? 'blocked' : 'free', blockedUntil: blocked ? a.blockedUntil : null, task: a.runningTask || '' };
+      });
+      return {
+        running: tasks.filter((x) => x.status === 'running').map((x) => ({ task: x.id, title: x.title, agent: x.assignedAgent || x.lastAgent || '', since: x.startedAt || null })),
+        agents, capacity: cloudCapacity(), queue: tasks.filter((x) => x.status === 'ready').length,
+        problems: [...agents.filter((a) => a.state === 'blocked').map((a) => `Agent ${a.name} gesperrt${a.blockedUntil ? ` bis ${a.blockedUntil}` : ''}`),
+          ...(fresh.questions || []).filter((q) => q.blocking && !q.answer).slice(0, 5).map((q) => `Frage ${q.id} offen (${q.taskId})`)],
+      };
+    },
+    tasks: () => cloudState().tasks.filter((x) => !x.archivedAt).map((x) => ({ id: x.id, title: x.title, status: x.status, agent: x.assignedAgent || x.lastAgent || '', project: cloudProjectName(), branch: x.branch || '', note: x.lastNote || '', updatedAt: x.updatedAt || null })),
+  },
+});
+// Zustandswechsel sofort melden (Aufgabenstatus, neue offene Fragen); ein leichter Vergleich alle 5 Sekunden, nur wenn verbunden.
+let cloudSeen = null;
+function cloudWatch() {
+  if (!cloudLink.snapshot().connected) { cloudSeen = null; return; }
+  const fresh = cloudState();
+  const now = new Map(fresh.tasks.filter((x) => !x.archivedAt).map((x) => [x.id, x.status]));
+  const questions = new Set((fresh.questions || []).filter((q) => q.blocking && !q.answer).map((q) => q.id));
+  if (cloudSeen) {
+    for (const [id, status] of now) if (cloudSeen.tasks.get(id) !== status) cloudLink.notify(`task-${status}`, id, cloudSeen.tasks.has(id) ? `${cloudSeen.tasks.get(id)} → ${status}` : 'neu');
+    for (const id of questions) if (!cloudSeen.questions.has(id)) cloudLink.notify('question', fresh.questions.find((q) => q.id === id)?.taskId || '', `Frage ${id} offen`);
+  }
+  cloudSeen = { tasks: now, questions };
+}
+
 const agentLogin = createAgentLogin({ agents: () => Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])) });
 // Budget-Stand alle 10 Minuten auch im Leerlauf (Nutzungsseiten der Anbieter, ohne Tokenverbrauch); Logwerte bleiben der Rückfall.
 const usageProbe = createUsageProbe({ agents: () => Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])), loggedIn: (kind) => agentLogin.snapshot()[kind]?.loggedIn });
@@ -2060,6 +2113,8 @@ async function startUi({ open = false } = {}) {
   if (auth) log(`Anmeldung aktiv: ${[auth.config.adminPassword && 'lokaler Admin', auth.oidc && `OIDC (${auth.config.oidc.issuer}, Gruppe ${auth.config.oidc.group})`].filter(Boolean).join(' + ')}`);
   const mcp = createMcpServer();
   if (mcp) log('MCP aktiv: POST /mcp (Bearer-Token ARDAI_API_TOKEN)');
+  cloudLink.start();
+  setInterval(cloudWatch, 5000).unref();
   const ui = await startServer({
     ...uiSettings,
     auth,
@@ -2070,6 +2125,7 @@ async function startUi({ open = false } = {}) {
     t,
     log,
     page: (token) => uiHtml(token, false),
+    pages: { '/cloud': (token) => buildCloudHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: cloudProjectName() }) },
     agents: (token) => buildAgentsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     instances: (token) => buildInstancesHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     chatVisible,
@@ -2088,6 +2144,7 @@ async function startUi({ open = false } = {}) {
         const current = await chatPlan();
         return { ...chat.state(params.get('cid') || ''), available: current.available, reason: current.reason, model: current.model };
       }
+      if (action === 'cloud') return cloudLink.snapshot();
       if (action === 'agent-login') { if (params.get('refresh') === '1') { await agentLogin.refresh(); await usageProbe.refresh(); } return agentLogin.snapshot(); }
       if (action === 'ollama') return describeOllama({ config, settings: readSettings(runtimeDir), probe: ollamaProbe, refresh: params.get('refresh') === '1' });
       if (action === 'drafts') return draftOverview();
@@ -2095,6 +2152,12 @@ async function startUi({ open = false } = {}) {
       return { id: projectIdentity(repoRoot), name: path.basename(repoRoot) };
     },
     onAction: uiAction = async (action, body) => {
+      if (action === 'cloud-connect') {
+        if (body.refresh === true) { await cloudLink.refresh(); return 'Gemeldet.'; }
+        await cloudLink.connect({ url: body.url, code: body.code });
+        return 'Mit der Zentrale verbunden.';
+      }
+      if (action === 'cloud-disconnect') { await cloudLink.disconnect(); return 'Verbindung getrennt.'; }
       if (action === 'agent-login-start') { agentLogin.start(String(body.kind)); return 'Anmeldung gestartet.'; }
       if (action === 'agent-login-code') { agentLogin.submit(String(body.kind), body.code); return 'Code gesendet.'; }
       if (action === 'agent-login-cancel') { agentLogin.cancel(String(body.kind)); return 'Abgebrochen.'; }
