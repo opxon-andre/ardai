@@ -194,3 +194,17 @@ test('a new project revision nudges the other workers to sync, not the sender', 
     assert.equal(center.registry.list().find((w) => w.name === 'b').lastCommand, undefined, 'a nudge leaves no "last command" behind');
   } finally { a.stop(); b.stop(); await center.close(); }
 });
+
+test('a project deleted in the center can be submitted again from the worker', async () => {
+  const center = await startCenter(); const sender = await pairedLink(center, 'sender');
+  try {
+    const origin = makeRepo(); const root = path.join(tmp(), 'p'); spawnSync('git', ['clone', '-q', origin, root]);
+    const runtime = path.join(tmp(), '.orchestrator');
+    const collected = await collectExport({ root, env: {} });
+    const first = await sendProject({ link: sender, runtimeDir: runtime, name: 'Again', collected });
+    center.projects.accept(first.id, ''); assert.equal(center.projects.remove(first.id), true);
+    const second = await sendProject({ link: sender, runtimeDir: runtime, name: 'Again', collected });
+    assert.notEqual(second.id, first.id, 'a fresh submission gets a new id'); assert.equal(second.status, 'pending'); assert.equal(second.revision, 1);
+    assert.equal(readLink(runtime).id, second.id); assert.equal(readLink(runtime).centerStatus, 'pending');
+  } finally { sender.stop(); await center.close(); }
+});
