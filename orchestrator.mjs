@@ -41,7 +41,8 @@ import { createWorkerLink } from './lib/cloud/worker-link.mjs';
 import { buildCloudHtml } from './lib/cloud/ui.mjs';
 import { collectExport, sendProject, importProject, updateProject, reconcile, readLink } from './lib/cloud/project-transfer.mjs';
 import { readProjectSettings, saveProjectSettings, provisionProject } from './lib/project-setup.mjs';
-import { createClaims, claimNext, releaseClaim } from './lib/cloud/pull.mjs';
+import { createClaims, claimNext, releaseClaim, sendHandoff } from './lib/cloud/pull.mjs';
+import { restoreFromCheckpoint, applyCenterHandoff, saveHandoff, loadHandoff, dropHandoff } from './lib/cloud/recovery.mjs';
 import { buildProjectsHtml } from './lib/projects-ui.mjs';
 import { slugOf } from './lib/cloud/project-bundle.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
@@ -362,6 +363,7 @@ async function startTask(agent, task) {
     return;
   }
   log(`${task.id}: Git-Vorbereitung in ${((performance.now() - gitStarted) / 1000).toFixed(1)} s abgeschlossen.`);
+  applyCloudTakeover(task, wt);
   await refreshCodeGraph(wt);
   let securedStepAt = 0;
   try { securedStepAt = Number(JSON.parse(fs.readFileSync(path.join(wt, '.orchestrator-run', 'step-done.json'), 'utf8')).at) || 0; } catch { /* kein Marker */ }
@@ -862,6 +864,7 @@ async function cloudPullTick() {
     const entry = await claimNext({ link: cloudLink, projectId: link.id, families: [...new Set(free.map((a) => a.family))] });
     if (!entry) return;
     cloudClaims.add(entry);
+    if (entry.handoff?.text) saveHandoff(runtimeDir, entry.key, entry.handoff);
     log.info(`Ticket ${entry.key} von der Zentrale erhalten (Epoche ${entry.epoch})`);
     try { await uiAction('work', { keys: [entry.key] }); }
     catch (error) {
@@ -871,6 +874,37 @@ async function cloudPullTick() {
     }
   } catch (error) { log.warn(`Warteschlange: ${error.message}`); }
   finally { pullBusy = false; }
+}
+// Übernahme von einem anderen Worker (läuft im Runner, vor dem Start des Agenten): Stand des Vorgängers aus dem Checkpoint, Handoff der Zentrale.
+function applyCloudTakeover(task, wt) {
+  if (!cloudClaims.get(task.id)) return;
+  try {
+    const cp = restoreFromCheckpoint({ git, wt, taskId: task.id, remote: config.remote });
+    if (cp.restored) { addNote(task, `Übernahme: Stand des Vorgängers aus Checkpoint ${cp.commit} wiederhergestellt${cp.advanced ? ' (Branch vorgespult)' : ''}`); log.info(`${task.id}: Checkpoint ${cp.commit} des Vorgängers übernommen`); }
+    else log.debug(`${task.id}: kein Checkpoint übernommen (${cp.reason})`);
+    const saved = loadHandoff(runtimeDir, task.id);
+    const h = applyCenterHandoff({ git, wt, taskId: task.id, saved });
+    if (h.applied) { addNote(task, `Übernahme: Handoff der Zentrale übernommen${h.branchHadNone ? ' (der Branch hatte keinen)' : ''}`); log.info(`${task.id}: Handoff der Zentrale übernommen`); }
+    else if (saved && !/unverändert/.test(h.reason || '')) addNote(task, `Übernahme: ${h.reason}`);
+  } catch (error) { log.warn(`${task.id}: Übernahme vom Vorgänger fehlgeschlagen (${error.message.split('\n')[0]}); die Aufgabe startet vom Branch`); }
+}
+// Handoff-Text der laufenden, zugeteilten Aufgaben an die Zentrale melden (höchstens alle 30 s, nur bei Änderung des Textes oder des gepushten Commits).
+let lastHandoffSync = 0;
+function cloudSyncHandoffs(fresh) {
+  if (Date.now() - lastHandoffSync < 30_000) return;
+  lastHandoffSync = Date.now();
+  for (const claim of cloudClaims.list()) {
+    const task = fresh.tasks.find((x) => x.id === claim.key);
+    if (!task || task.status !== 'running' || !task.assignedAgent) continue;
+    let text; try { text = fs.readFileSync(path.join(git.worktreePath(task.assignedAgent), '.handoff', `${claim.key}.md`), 'utf8'); } catch { continue; }
+    if (!text.trim()) continue;
+    const pushed = git.git(git.worktreePath(task.assignedAgent), ['rev-parse', '--verify', '--quiet', `refs/remotes/${config.remote}/${task.branch}`], { check: false }).stdout;
+    const stamp = `${crypto.createHash('sha1').update(text).digest('hex')}:${pushed}`;
+    if (claim.handoffStamp === stamp) continue;
+    sendHandoff({ link: cloudLink, claim, text, branch: task.branch, commit: pushed })
+      .then((r) => { if (r === 'sent') cloudClaims.update(claim.key, { handoffStamp: stamp }); })
+      .catch((error) => log.warn(`Handoff von ${claim.key} an die Zentrale: ${error.message}`));
+  }
 }
 // Das Ende einer reservierten Aufgabe an die Zentrale melden.
 function cloudReleaseDone(fresh) {
@@ -883,7 +917,7 @@ function cloudReleaseDone(fresh) {
     if (!outcome) continue;
     claimReleasing.add(claim.key);
     releaseClaim({ link: cloudLink, claim, outcome })
-      .then((r) => { cloudClaims.remove(claim.key); log.info(`Ticket ${claim.key}: ${outcome} an die Zentrale gemeldet${r === 'stale' ? ' (Reservierung gehörte schon jemand anderem)' : ''}`); })
+      .then((r) => { cloudClaims.remove(claim.key); dropHandoff(runtimeDir, claim.key); log.info(`Ticket ${claim.key}: ${outcome} an die Zentrale gemeldet${r === 'stale' ? ' (Reservierung gehörte schon jemand anderem)' : ''}`); })
       .catch((error) => log.warn(`Ticket ${claim.key}: Meldung an die Zentrale fehlgeschlagen (${error.message}), neuer Versuch folgt`))
       .finally(() => claimReleasing.delete(claim.key));
   }
@@ -913,6 +947,7 @@ function cloudWatch() {
   if (cloudSeen && cloudSeen.paused !== paused) cloudLink.notify(paused ? 'paused' : 'resumed', '', paused ? 'Pausiert' : 'Fortgesetzt');
   cloudSeen = { tasks: now, questions, paused };
   cloudReleaseDone(fresh);
+  cloudSyncHandoffs(fresh);
 }
 
 const agentLogin = createAgentLogin({ agents: () => Object.fromEntries(Object.keys(config.agents).map((name) => [name, agentCfgFor(name)])) });
@@ -2157,8 +2192,11 @@ const lastCheckpoint = new Map();
 function checkpointRunning() {
   const minutes = Number(config.checkpointMinutes);
   if (!(minutes > 0)) return;
+  // Von der Zentrale zugeteilte Aufgaben sichern häufiger (pushMinSeconds): ein anderer Worker kann sie übernehmen, das Verlustfenster ist dieses Intervall.
+  const claimed = new Set(cloudClaims.list().map((c) => c.key));
+  const fast = Math.min(minutes, Math.max(30, Number(config.pushMinSeconds) || 120) / 60);
   for (const task of running()) {
-    if (Date.now() - (lastCheckpoint.get(task.id) || 0) < minutes * 60_000) continue;
+    if (Date.now() - (lastCheckpoint.get(task.id) || 0) < (claimed.has(task.id) ? fast : minutes) * 60_000) continue;
     lastCheckpoint.set(task.id, Date.now());
     try {
       const commit = git.checkpoint(git.worktreePath(task.assignedAgent), task.id);

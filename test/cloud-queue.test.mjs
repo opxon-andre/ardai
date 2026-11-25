@@ -128,6 +128,23 @@ test('center: claim only for accepted, current projects; no double assignment; h
   } finally { A.link.stop(); B.link.stop(); await center.close(); }
 });
 
+test('queue: handoff belongs to the reservation, is handed to the next worker, is dropped when the ticket is done', () => {
+  const q = createQueue({});
+  q.add({ projectId: P, keys: ['A-1'] });
+  const a = q.claim({ workerId: 'w1', workerName: 'one', projectId: P, families: ['claude'] });
+  assert.equal(a.handoffText, null);
+  assert.throws(() => q.setHandoff({ workerId: 'w2', entryId: a.id, epoch: 1, text: 'x' }), (e) => e.code === 'stale');
+  assert.throws(() => q.setHandoff({ workerId: 'w1', entryId: a.id, epoch: 1, text: '   ' }), /Handoff leer/);
+  const big = `${'alt\n'.repeat(10000)}NEU`;
+  const set = q.setHandoff({ workerId: 'w1', entryId: a.id, epoch: 1, text: big, branch: 'task/A-1', commit: 'abc1234' });
+  assert.equal(set.handoff.commit, 'abc1234'); assert.ok(set.handoff.bytes <= 24_000);
+  q.handOver(a.id);
+  const b = q.claim({ workerId: 'w2', workerName: 'two', projectId: P, families: ['claude'] });
+  assert.ok(b.handoffText.text.endsWith('NEU'), 'the newest entries survive truncation'); assert.equal(b.handoffText.branch, 'task/A-1'); assert.equal(b.handoffText.commit, 'abc1234');
+  assert.equal(q.list()[0].handoff.by, 'one'); assert.equal(JSON.stringify(q.list()).includes('alt'), false, 'the list view carries no handoff text');
+  assert.equal(q.release({ workerId: 'w2', entryId: b.id, epoch: b.epoch, outcome: 'done' }).handoff, null);
+});
+
 test('worker side: claims file, stale release counts as done, other errors are raised', async () => {
   const claims = createClaims(path.join(tmp(), 'cloud-claims.json'));
   claims.add({ id: 'e1', epoch: 2, project: P, key: 'DEV-1' });

@@ -30,6 +30,7 @@
   "remote": "origin",
   "tickSeconds": 30,
   "checkpointMinutes": 10,
+  "pushMinSeconds": 120,
   "pushCheckpoints": true,
   "pushSteps": true,
   "ollama": {
