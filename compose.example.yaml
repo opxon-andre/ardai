@@ -26,6 +26,8 @@ services:
       ARDAI_PHASE_TESTS: ${ARDAI_PHASE_TESTS:-off}
       # Agent processes run at lower priority than ardai itself so the UI stays responsive (0 = unchanged).
       ARDAI_AGENT_NICE: ${ARDAI_AGENT_NICE:-10}
+      # Time zone for log lines and times in the UI (the container runs in UTC otherwise).
+      TZ: ${TZ:-Europe/Berlin}
       ARDAI_UI_HOST: ${ARDAI_UI_HOST:-127.0.0.1}
       ARDAI_UI_PORT: ${ARDAI_UI_PORT:-4711}
       ARDAI_UI_ALLOWED_HOSTS: ${ARDAI_UI_ALLOWED_HOSTS:-}
