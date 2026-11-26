@@ -1372,6 +1372,16 @@ ${formatReport(report)}`;
     }
     return `${id} beantwortet.${task ? ` ${task.id}: ${task.status}` : ''}`;
   }
+  // Frage schließen, ohne dem Agenten zu antworten: keine Fortsetzung der Aufgabe, keine Folgeaufgabe ("nicht weiterverfolgen").
+  if (cmd === 'close') {
+    const q = state.questions.find((x) => x.id === args[0]);
+    if (!q || q.answer) throw new Error(`Keine offene Frage ${args[0]}`);
+    const at = nowIso();
+    for (const x of [q, ...state.questions.filter((y) => y.duplicateOf === q.id && !y.answer)]) Object.assign(x, { answer: '(ohne Antwort geschlossen)', answeredAt: at, closed: true, acknowledgedAt: at });
+    const task = taskById(q.taskId);
+    if (task) addNote(task, `Frage ${q.id} ohne weitere Arbeit geschlossen`);
+    return `${q.id} geschlossen: keine Fortsetzung, keine Folgeaufgabe.`;
+  }
   if (cmd === 'ack') {
     const q = state.questions.find((x) => x.id === args[0]);
     if (!q) throw new Error(`Unbekannter Hinweis ${args[0]}`);
@@ -1389,7 +1399,7 @@ ${formatReport(report)}`;
     } else if (tr.kind === 'b') {
       const option = tr.options?.[Number(args[1])];
       if (!option) throw new Error('Option wählen.');
-      if (option.command === 'ack') { q.triageAcceptedAt = nowIso(); return applyCommand('ack', [q.id]); }
+      if (option.command === 'ack' || option.command === 'close') { q.triageAcceptedAt = nowIso(); return applyCommand(option.command, [q.id]); }
       text = option.answer;
     } else {
       if (!tr.split?.length) throw new Error('Der Schnittvorschlag enthält keine Teilaufgaben.');

@@ -30,3 +30,14 @@ test('report shows the prepared options as buttons with consequence', () => {
   assert.match(html, /data-action="triage-accept"[^>]*data-option="0"[^>]*>A \(empfohlen\)/);
   assert.match(html, /schnell/); assert.match(html, /Zur Auswahl/);
 });
+
+test('closing options exist for failed and budget questions and the report offers closing without an answer', () => {
+  const task = { id: 'T-1', title: 'x' };
+  for (const d of [failedDecision({ task, failures: 3, unchanged: false, reason: 'r', cli: 'ardai' }), budgetDecision({ task, usedText: '1', estimateText: '1', limitText: '1', why: 'w', dependents: [], cli: 'ardai' })]) {
+    const q = attachDecision({ question: d.question, options: d.options });
+    assert.ok(q.options.some((o) => o.command === 'close'), 'close option survives cleaning');
+  }
+  const q = attachDecision({ id: 'Q9', taskId: 'T-1', agent: 'claude', blocking: true, answer: null, question: 'Frage?' });
+  const html = buildReportHtml({ tasks: [{ id: 'T-1', title: 'x', status: 'needs-human' }], questions: [q], agents: {}, testResults: [] }, { ui: { t: (k) => k } });
+  assert.match(html, /data-action="close" data-task="Q9"/);
+});
