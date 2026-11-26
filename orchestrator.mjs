@@ -21,6 +21,15 @@ import { loadJiraAuth, REST_ACTIONS, JiraClient } from './lib/jira.mjs';
 import { JiraExecutor } from './lib/jira-executor.mjs';
 import { importViaRest, applyDomainRules, sanitizeDerivedDomains } from './lib/jira-import.mjs';
 import { createTriage, duplicatesOf, autoEligible } from './lib/triage.mjs';
+import { attachDecision, failedDecision, budgetDecision, foreignTestsDecision } from './lib/decision.mjs';
+
+// Von ardai selbst gestellte Frage mit vorbereiteten Optionen (Entscheidungsvorlage).
+function ownQuestion(task, { blocking, hint, options, recommendation, ...text }, extra = {}) {
+  const q = { id: `Q${state.nextQuestion++}`, taskId: task.id, agent: ORCHESTRATOR_AGENT, at: nowIso(), blocking, answer: null, ...text, ...extra };
+  if (hint) q.assumption = `${q.assumption || ''} ${hint}`.trim();
+  state.questions.push(attachDecision(q, { options, recommendation, source: 'ardai' }));
+  return q;
+}
 import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama } from './lib/ollama-service.mjs';
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
 import { buildAgentsHtml } from './lib/agents-ui.mjs';
@@ -632,7 +641,7 @@ async function finishTask(agent, task, wt, outcome) {
     state.testResults.push({ ...t, taskId: task.id, epic: task.epic, agent, at });
   }
   for (const q of result?.questions || []) {
-    const added = { id: `Q${state.nextQuestion++}`, taskId: task.id, agent, at, ...q, answer: null };
+    const added = attachDecision({ id: `Q${state.nextQuestion++}`, taskId: task.id, agent, at, ...q, answer: null }, { source: 'Agent' });
     state.questions.push(added);
     scheduleTriage(added, task);
   }
@@ -664,12 +673,8 @@ async function finishTask(agent, task, wt, outcome) {
     release('Abschluss');
     if (foreignFailed.length && !failed.length) {
       addNote(task, `${foreignFailed.length} fachfremde rote(r) Test(s) außerhalb des Arbeitsbereichs, nicht blockierend: ${foreignFailed.map((t) => `${t.component}: ${t.note || t.criterion}`).join(' | ').slice(0, 600)}`);
-      state.questions.push({
-        id: `Q${state.nextQuestion++}`, taskId: task.id, agent: ORCHESTRATOR_AGENT, at: nowIso(), blocking: false, answer: null,
-        question: `${task.id}: ${foreignFailed.length} fachfremde rote Tests gemeldet. Folgeaufgabe anlegen?`,
-        context: foreignFailed.map((t) => `${t.component}: ${t.note || t.criterion}`).join(' | ').slice(0, 1500),
-        assumption: 'Aufgabe wurde trotzdem abgeschlossen; die roten Tests liegen außerhalb ihres Bereichs.',
-      });
+      ownQuestion(task, { blocking: false, ...foreignTestsDecision({ task, count: foreignFailed.length }),
+        context: foreignFailed.map((t) => `${t.component}: ${t.note || t.criterion}`).join(' | ').slice(0, 1500) });
     }
     if (failed.length) {
       retryOrFail(task, `Als done gemeldet, aber ${failed.length} Test(s) rot: ${failed[0].criterion}`);
@@ -733,12 +738,7 @@ function retryOrFail(task, reason) {
     const why = unchanged ? `Gleicher Fehler auf unverändertem Stand wie beim vorigen Versuch: ${reason}` : reason;
     queueSourceAction(task, 'failed', { comment: t('jira.comment.failed', { task: task.id, branch: task.branch, attempts: task.failures, reason: String(why).slice(0, 500) }) });
     addNote(task, `Aufgegeben nach ${task.failures} Fehlschlägen${unchanged ? ' (keine Änderung seit dem letzten gleichen Fehler)' : ''}: ${reason}`);
-    state.questions.push({
-      id: `Q${state.nextQuestion++}`, taskId: task.id, agent: ORCHESTRATOR_AGENT, at: nowIso(), blocking: true, answer: null,
-      question: `${task.id} ist nach ${task.failures} Fehlschlägen gescheitert${unchanged ? ' (derselbe Fehler auf unverändertem Stand)' : ''}. Wie weiter?`,
-      context: reason,
-      assumption: `Aufgabe ruht, andere Aufgaben laufen weiter. Eine Antwort auf die offenen Fragen setzt sie mit erneuertem Budget fort; alternativ "${brand.cli} retry ${task.id} --force".`,
-    });
+    ownQuestion(task, { blocking: true, ...failedDecision({ task, failures: task.failures, unchanged, reason: String(reason).slice(0, 600), cli: brand.cli }) });
   } else {
     task.status = 'ready';
     addNote(task, `Erneuter Versuch geplant: ${reason}`);
@@ -988,6 +988,7 @@ async function scheduleTriage(q, task) {
   if (!q.blocking) return;
   const duplicates = duplicatesOf(q, state.questions);
   if (duplicates.length) { q.duplicateOf = duplicates[0]; return; }
+  if (q.triage?.options?.length) return; // Optionen sind schon vorbereitet (Agent oder ardai), kein Modell nötig
   const o = config.ollama || {};
   const eff = ollamaEffective();
   const plan = resolveTask(eff, 'triage', eff.enabled && eff.tasks.triage.enabled ? await ollamaProbe(eff.url) : null);
@@ -1122,12 +1123,7 @@ function enforceFreshSessions() {
 }
 
 function budgetQuestion(task, used, why) {
-  state.questions.push({
-    id: `Q${state.nextQuestion++}`, taskId: task.id, agent: ORCHESTRATOR_AGENT, at: nowIso(), blocking: true, answer: null, budget: true,
-    question: `${task.id}: Token-Budget erreicht (verbraucht ${fmtTokens(used)}, Schätzung ${fmtTokens(task.budget.estimate)}, harte Grenze ${fmtTokens(task.budget.hardLimit)}). Wie weiter?`,
-    context: `${why}${dependentsOf(task).length ? ` Abhängige Tickets: ${dependentsOf(task).join(', ')}.` : ' Keine abhängigen Tickets.'}`,
-    assumption: 'Aufgabe ruht, Arbeit ist auf dem Branch gesichert. Eine Antwort setzt sie mit einem Zusatzbudget von der Hälfte der Schätzung fort; "stop" oder "clean" beendet sie.',
-  });
+  ownQuestion(task, { blocking: true, ...budgetDecision({ task, usedText: fmtTokens(used), estimateText: fmtTokens(task.budget.estimate), limitText: fmtTokens(task.budget.hardLimit), why, dependents: dependentsOf(task), cli: brand.cli }) }, { budget: true });
   task.status = 'needs-human';
   addNote(task, `Token-Budget erreicht: ${why}`);
 }
@@ -1393,6 +1389,7 @@ ${formatReport(report)}`;
     } else if (tr.kind === 'b') {
       const option = tr.options?.[Number(args[1])];
       if (!option) throw new Error('Option wählen.');
+      if (option.command === 'ack') { q.triageAcceptedAt = nowIso(); return applyCommand('ack', [q.id]); }
       text = option.answer;
     } else {
       if (!tr.split?.length) throw new Error('Der Schnittvorschlag enthält keine Teilaufgaben.');
@@ -2710,7 +2707,7 @@ function questionView(q) {
   return {
     id: q.id, task: q.taskId, agent: q.agent, at: q.at, question: clip(q.question), context: clip(q.context), assumption: clip(q.assumption),
     ...(tr ? { triage: { kind: tr.kind, summary: clip(tr.summary, 500), answer: clip(tr.answer), recommendation: tr.recommendation || undefined,
-      options: (tr.options || []).map((o) => ({ label: clip(o.label, 80), answer: clip(o.answer, 800) })) } } : {}),
+      options: (tr.options || []).map((o) => ({ label: clip(o.label, 80), answer: clip(o.answer, 800), consequence: clip(o.consequence, 300) })) } } : {}),
   };
 }
 

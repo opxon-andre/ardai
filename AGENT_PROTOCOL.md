@@ -73,6 +73,12 @@ erreichbar, arbeite normal weiter und notiere es als `NOTE` in der Handoff-Datei
 ## 6. Fragen an den Menschen
 
 Blockiere nicht. Wenn eine Entscheidung vom Menschen nötig ist:
+0. Formuliere die Frage als **Entscheidungsvorlage**: Der Mensch kennt weder deinen Lauf noch den Code und muss sie
+   ohne Rückfrage beantworten können. `question` nennt die Entscheidung in einem eigenständigen Satz (kein "Wie weiter?",
+   keine Verweise wie "siehe oben"). `context` erklärt knapp, was die Lage ist und warum es darauf ankommt (Dateien,
+   Tickets, Folgen für andere). `options` (2–4) sind die ernsthaften Möglichkeiten: `label` kurz, `answer` der Text, den
+   du bei Auswahl als Antwort bekommst, `consequence` was dann passiert. `recommendation` ist das `label`, das du wählen
+   würdest. Gibt es keine sinnvollen Optionen (offene fachliche Frage), lass `options` weg und frage konkret.
 1. Trage die Frage in die Ergebnisdatei ein (`questions`).
 2. Triff, wo vertretbar, eine vorläufige Annahme, notiere sie als `NOTE` in der
    Handoff-Datei und arbeite weiter.
@@ -91,7 +97,7 @@ in `.gitignore`). Format:
   "status": "done | needs-human | failed",
   "summary": "Was wurde erledigt (2-4 Sätze, Deutsch)",
   "questions": [
-    { "question": "…", "context": "…", "assumption": "womit ich weitergearbeitet habe", "blocking": false }
+    { "question": "…", "context": "…", "options": [{ "label": "…", "answer": "…", "consequence": "…" }], "recommendation": "label der empfohlenen Option", "assumption": "womit ich weitergearbeitet habe", "blocking": false }
   ],
   "tests": [
     { "component": "src/component", "criterion": "Das angeforderte Verhalten ist durch einen Unit-Test geprüft", "kind": "check | ac | playwright | container", "result": "pass | fail | skip", "scope": "own | foreign", "note": "bei fail: Ursache/Hinweis" }
