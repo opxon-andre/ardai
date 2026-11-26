@@ -15,6 +15,7 @@ services:
       - "${ARDAI_BIND:-127.0.0.1}:${ARDAI_CENTRAL_PORT:-4711}:${ARDAI_CENTRAL_PORT:-4711}"
     environment:
       ARDAI_ROLE: central
+      TZ: ${TZ:-Europe/Berlin}
       ARDAI_DATA_DIR: /data
       ARDAI_UI_HOST: 0.0.0.0
       ARDAI_UI_PORT: "${ARDAI_CENTRAL_PORT:-4711}"
