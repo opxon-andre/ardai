@@ -681,22 +681,11 @@ async function finishTask(agent, task, wt, outcome) {
     } else {
       const merge = git.mergeIntoIntegration(task.branch, `Merge ${task.branch}: ${task.title}`);
       if (merge.ok) {
-        task.status = DONE;
-        graphStatistics.invalidate();
-        void refreshCodeGraph(wt, { background: true }); // gemergter Stand: Graph und Embeddings im Hintergrund auffrischen, damit der nächste Start nicht wartet
-        task.doneAt = nowIso();
-        task.tokensUsed = usedTokens(task) || undefined;
-        addNote(task, `Fertig, in ${config.integrationBranch} gemergt. ${result.summary || ''}`.trim());
-        const tests = result.tests || [];
-        const passed = tests.filter((x) => x.result === 'pass').length;
-        queueSourceAction(task, 'review', { comment: [
-          t('jira.comment.review', { task: task.id, branch: task.branch, target: config.integrationBranch }),
-          result.summary || '',
-          tests.length ? t('jira.comment.tests', { passed, total: tests.length }) : '',
-        ].filter(Boolean).join('\n\n') });
+        finishMerged(task, wt, result.summary, result.tests);
       } else if (merge.kind === 'diverged' || merge.kind === 'push' || merge.kind === 'prepare') {
         // Kein Konflikt des Tasks: ein erneuter Agentenlauf würde daran nichts ändern.
         task.status = 'needs-human';
+        task.mergeBlocked = { kind: merge.kind, summary: String(result.summary || '').slice(0, 1500), tests: (result.tests || []).map((x) => ({ result: x.result })), at: nowIso() }; // ardai prüft selbst wieder, ob es inzwischen geht
         task.notes = [...(task.notes || []), `Merge nach ${config.integrationBranch} nicht möglich: ${merge.detail}`];
         addNote(task, `Merge nach ${config.integrationBranch} nicht möglich (${merge.kind === 'push' ? 'Push abgelehnt' : merge.kind === 'prepare' ? 'Integrations-Worktree nicht bereit' : 'Branch divergiert'}). Nach Klärung: ${brand.cli} retry ${task.id}`);
       } else {
@@ -717,6 +706,43 @@ async function finishTask(agent, task, wt, outcome) {
   ensurePhaseTests();
   save();
   if (result?.tests?.length) log(`Testbericht: ${link(await writeResultsSnapshot())}`);
+}
+
+// Aufgabe ist in den Integrationsbranch gemergt: abschließen und melden.
+function finishMerged(task, wt, summary, testResults) {
+  task.status = DONE;
+  delete task.mergeBlocked;
+  graphStatistics.invalidate();
+  void refreshCodeGraph(wt, { background: true }); // gemergter Stand: Graph und Embeddings im Hintergrund auffrischen, damit der nächste Start nicht wartet
+  task.doneAt = nowIso();
+  task.tokensUsed = usedTokens(task) || undefined;
+  addNote(task, `Fertig, in ${config.integrationBranch} gemergt. ${summary || ''}`.trim());
+  const tests = testResults || [];
+  const passed = tests.filter((x) => x.result === 'pass').length;
+  queueSourceAction(task, 'review', { comment: [
+    t('jira.comment.review', { task: task.id, branch: task.branch, target: config.integrationBranch }),
+    summary || '',
+    tests.length ? t('jira.comment.tests', { passed, total: tests.length }) : '',
+  ].filter(Boolean).join('\n\n') });
+}
+
+// Aufgaben, deren Merge an der Umgebung scheiterte (Push abgelehnt, Branch divergiert, Worktree nicht bereit), werden regelmäßig
+// erneut gemergt: Hat sich das Problem erledigt, schließt die Aufgabe von selbst ab und die Meldung verschwindet.
+let mergeRecheckRunning = false;
+function recheckMergeBlocked() {
+  if (mergeRecheckRunning || !isRunner) return;
+  const blocked = state.tasks.filter((x) => x.status === 'needs-human' && x.mergeBlocked && !x.archivedAt);
+  if (!blocked.length) return;
+  mergeRecheckRunning = true;
+  try {
+    for (const task of blocked) {
+      const merge = git.mergeIntoIntegration(task.branch, `Merge ${task.branch}: ${task.title}`);
+      if (merge.ok) { finishMerged(task, git.ensureWorktree('integration'), task.mergeBlocked.summary, task.mergeBlocked.tests); log(`${task.id}: Merge nach ${config.integrationBranch} gelang nachträglich, Aufgabe abgeschlossen.`); }
+      else if (merge.kind === 'conflict' || !(['diverged', 'push', 'prepare'].includes(merge.kind))) { delete task.mergeBlocked; task.mergeConflicts = (task.mergeConflicts || 0) + 1; task.notes = [...(task.notes || []), `Merge-Konflikt mit ${config.integrationBranch}: zuerst "git merge ${config.integrationBranch}" im Task-Branch ausführen, Konflikte lösen, Tests erneut prüfen.`]; retryOrFail(task, `Merge-Konflikt mit ${config.integrationBranch}`); }
+    }
+    save(); scheduleReport(); wake();
+  } catch (error) { log.warn('Merge-Neuversuch:', error.message); }
+  finally { mergeRecheckRunning = false; }
 }
 
 function runLimitMinutes(task) {
@@ -1432,6 +1458,7 @@ ${formatReport(report)}`;
     // Gestoppt mit vorhandener Session: dieselbe Session fortsetzen (Kontext bleibt erhalten)
     const resumable = wasStopped && task.lastAgent && task.sessions?.[task.lastAgent];
     task.status = resumable ? 'interrupted' : 'ready';
+    delete task.mergeBlocked;
     task.attempts = 0;
     if (force) {
       task.failures = 0; task.needsForce = false; task.lastFailureFingerprint = null;
@@ -2294,6 +2321,7 @@ async function startUi({ open = false } = {}) {
   cloudLink.start();
   setInterval(() => { cloudPullTick(); }, 15_000).unref();
   setInterval(cloudWatch, 5000).unref();
+  setInterval(recheckMergeBlocked, 120_000).unref();
   const ui = await startServer({
     ...uiSettings,
     auth,

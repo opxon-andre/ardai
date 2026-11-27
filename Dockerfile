@@ -22,6 +22,8 @@ RUN python3 -m venv /opt/code-review-graph \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 WORKDIR /opt/ardai
+# Default time zone for log lines and times in the UI (the base image runs in UTC); override with TZ in the compose file.
+ENV TZ=Europe/Berlin
 COPY package.json config.json brand.json orchestrator.mjs central.mjs LICENSE AGENT_PROTOCOL.md ./
 COPY lib/ ./lib/
 COPY assets/ ./assets/

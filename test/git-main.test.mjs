@@ -193,3 +193,16 @@ test('integration branch held by the project checkout: reported as kind prepare 
     assert.match(result.detail, /already used by worktree/);
   } finally { e.cleanup(); }
 });
+
+test('mainAhead: a merge that another instance already pushed to origin/integration is no longer reported as missing', () => {
+  const { ardai, human, git, cleanup } = setup();
+  try {
+    commit(human, 'b.txt', 'b\n', 'neu in main'); g(human, 'push', '-q', 'origin', 'main');
+    g(ardai, 'fetch', '-q', 'origin');
+    assert.equal(git.mainAhead().count, 1, 'integration lacks the commit');
+    // Andere Instanz merged main in integration und pusht; der lokale Branch integration dieser Instanz bleibt veraltet.
+    g(human, 'fetch', '-q', 'origin'); g(human, 'switch', '-q', '-c', 'integration', 'origin/integration'); g(human, 'merge', '-q', '--no-edit', 'origin/main'); g(human, 'push', '-q', 'origin', 'integration');
+    g(ardai, 'fetch', '-q', 'origin');
+    assert.equal(git.mainAhead().count, 0, 'origin/integration contains it: nothing is missing');
+  } finally { cleanup(); }
+});
