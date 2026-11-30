@@ -67,7 +67,7 @@ test('settings file round trip and description for the page', async () => {
   const probe = createProbe({ fetchImpl: fakeFetch({ '/api/tags': tags }) });
   const info = await describeOllama({ config, settings: readSettings(dir), env: {}, probe });
   assert.equal(info.reachable, true);
-  assert.deepEqual(info.tasks.map((t) => [t.name, t.available]), [['triage', true], ['polish', false], ['chat', true]]);
+  assert.deepEqual(info.tasks.map((t) => [t.name, t.available]), [['triage', true], ['polish', false], ['chat', true], ['embed', false]]);
 });
 
 test('triage sends keep_alive and the settings page is escaped', async () => {
@@ -78,4 +78,14 @@ test('triage sends keep_alive and the settings page is escaped', async () => {
   const html = buildSettingsHtml({ token: '</script>', brand: { name: 'a<b' }, language: 'de' });
   assert.doesNotMatch(html, /<\/script>"/);
   assert.match(html, /aria-current="page">Ollama</);
+});
+
+test('embeddings follow the Ollama settings (same address, /v1, embedding model) and are off when Ollama or the task is off', async () => {
+  const { embeddingEnv, effectiveOllama } = await import('../lib/ollama-service.mjs');
+  const env = embeddingEnv(effectiveOllama({}, { url: 'http://ollama.example:11434' }, {}));
+  assert.equal(env.CRG_OPENAI_BASE_URL, 'http://ollama.example:11434/v1');
+  assert.equal(env.CRG_OPENAI_MODEL, 'qwen3-embedding:0.6b'); assert.equal(env.CRG_OPENAI_DIMENSION, '1024');
+  assert.equal(embeddingEnv(effectiveOllama({}, { url: 'http://ollama.example:11434', tasks: { embed: { enabled: false } } }, {})).CRG_OPENAI_BASE_URL, undefined);
+  assert.deepEqual(embeddingEnv(effectiveOllama({}, {}, {})), {});
+  assert.equal(embeddingEnv(effectiveOllama({}, { url: 'http://ollama.example:11434', tasks: { embed: { model: 'bge-large' } } }, {})).CRG_OPENAI_MODEL, 'bge-large');
 });

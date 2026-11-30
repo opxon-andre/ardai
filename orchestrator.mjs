@@ -30,7 +30,7 @@ function ownQuestion(task, { blocking, hint, options, recommendation, ...text },
   state.questions.push(attachDecision(q, { options, recommendation, source: 'ardai' }));
   return q;
 }
-import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama } from './lib/ollama-service.mjs';
+import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama, embeddingEnv } from './lib/ollama-service.mjs';
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
 import { buildAgentsHtml } from './lib/agents-ui.mjs';
 import { createAgentLogin } from './lib/agent-login.mjs';
@@ -497,6 +497,7 @@ async function refreshCodeGraphNow(wt, { background = false } = {}) {
 const embedJobs = new Map(); // Worktree -> laufender Job
 const embedTried = new Map(); // Worktree -> Zeitpunkt des letzten Versuchs (Pause zwischen Wiederaufnahmen)
 async function refreshEmbeddings(py, wt, { wait = false } = {}) {
+  applyEmbeddingEnv();
   const opts = embedOptions(config.codeGraph);
   if (!opts.enabled) return;
   const name = path.basename(wt);
@@ -529,6 +530,7 @@ async function refreshEmbeddings(py, wt, { wait = false } = {}) {
 // Im Takt: Graphen mit Knoten ohne Vektor (laut Statistikabfrage) im Hintergrund vervollständigen, höchstens alle
 // embedResumeMinutes je Worktree und nie, solange dort ein Job oder ein externer Refresh läuft.
 function resumeEmbeddings() {
+  applyEmbeddingEnv();
   const py = config.codeGraph?.python && expandEnv(config.codeGraph.python);
   const opts = embedOptions(config.codeGraph);
   if (!py || !opts.enabled || !isRunner) return;
@@ -983,12 +985,24 @@ usageProbe.start();
 const capacityNow = () => mergeCapacity(reportStatistics.snapshot().capacity, usageProbe.capacity());
 const ollamaEffective = () => effectiveOllama(config, readSettings(runtimeDir));
 // Kachel "Ollama" der Oberfläche: letzter bekannter Verbindungsstand (wartet nie auf das Netz, frischt im Hintergrund auf).
+// Embeddings des Code Review Graph folgen den Ollama-Einstellungen. Eine selbst gesetzte CRG_OPENAI_BASE_URL in der Umgebung geht vor.
+const CRG_KEYS = ['CRG_OPENAI_BASE_URL', 'CRG_OPENAI_API_KEY', 'CRG_OPENAI_MODEL', 'CRG_OPENAI_DIMENSION', 'CRG_ACCEPT_CLOUD_EMBEDDINGS'];
+let derivedEmbedUrl = null;
+function embeddingsExternal() { return Boolean(process.env.CRG_OPENAI_BASE_URL) && process.env.CRG_OPENAI_BASE_URL !== derivedEmbedUrl; }
+function applyEmbeddingEnv() {
+  if (embeddingsExternal()) return;
+  const env = embeddingEnv(ollamaEffective());
+  for (const key of CRG_KEYS) { if (env[key] !== undefined) process.env[key] = env[key]; else delete process.env[key]; }
+  const next = env.CRG_OPENAI_BASE_URL || null;
+  if (next !== derivedEmbedUrl) { derivedEmbedUrl = next; log(next ? `Embeddings über Ollama: ${next} (Modell ${env.CRG_OPENAI_MODEL})` : 'Embeddings über Ollama abgeschaltet.'); }
+}
 function ollamaCard() {
   const eff = ollamaEffective();
-  if (!eff.enabled) return { enabled: false };
+  const embed = { external: embeddingsExternal(), model: eff.tasks.embed.model, active: eff.enabled && eff.tasks.embed.enabled };
+  if (!eff.enabled) return { enabled: false, embed };
   const hit = ollamaProbe.peek(eff.url);
   return { enabled: true, url: eff.url, reachable: hit ? hit.reachable : null, error: hit?.error || null, checkedAt: hit?.checkedAt ? new Date(hit.checkedAt).toISOString() : null,
-    models: hit?.models || [], loaded: (hit?.loaded || []).map((m) => m.name), cpuOnly: Boolean(hit?.cpuOnly) };
+    models: hit?.models || [], loaded: (hit?.loaded || []).map((m) => m.name), cpuOnly: Boolean(hit?.cpuOnly), embed, embedModelMissing: Boolean(hit?.reachable && embed.active && !hit.models.some((m) => m.name.replace(/:latest$/, '') === embed.model.replace(/:latest$/, ''))) };
 }
 // Chat mit Ollama (Reiter "Chat"): feste Werkzeugliste, schreibende Aktionen nur nach Klick. Die Aktionen laufen über dieselben
 // Befehle wie die Knöpfe der Oberfläche (uiAction).
@@ -2448,6 +2462,7 @@ async function startUi({ open = false } = {}) {
         const current = readSettings(runtimeDir);
         writeSettings(runtimeDir, { ...current, ...next, tasks: { ...(current.tasks || {}), ...(next.tasks || {}) } });
         triageKey = ''; // neue Einstellungen gelten für die nächste Frage
+        applyEmbeddingEnv();
         return 'Ollama-Einstellungen gespeichert.';
       }
       if (action === 'instance-probe') {
