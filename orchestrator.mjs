@@ -220,7 +220,7 @@ function reportData() {
   const overage = Object.fromEntries(Object.keys(config.agents).map((n) => [n, agentCfgFor(n).allowOverage]));
   const registered = projectList();
   const currentProject = registered.find((p) => p.id === project.projectId) || { id: project.projectId, name: path.basename(repoRoot), root: repoRoot };
-  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), phaseSlots: phaseSlots(), overage, weeklyLimits: state.weeklyLimit || {}, agentLogin: agentLogin.snapshot(), capacity: capacityNow(), capacityErrors: usageProbe.errors() };
+  return { ...cfg, ...statistics, currentProject, projects: [currentProject, ...registered.filter((p) => p.id !== currentProject.id)], statisticsLoading: statistics.loading, mainAhead: mainAheadSnapshot(), mainMerge: state.mainMerge || null, transfer: state.transfer || null, graphStats: graphStatistics.snapshot(), ollama: ollamaCard(), phaseSlots: phaseSlots(), overage, weeklyLimits: state.weeklyLimit || {}, agentLogin: agentLogin.snapshot(), capacity: capacityNow(), capacityErrors: usageProbe.errors() };
 }
 
 function renderLiveReport() {
@@ -982,6 +982,14 @@ const usageProbe = createUsageProbe({ agents: () => Object.fromEntries(Object.ke
 usageProbe.start();
 const capacityNow = () => mergeCapacity(reportStatistics.snapshot().capacity, usageProbe.capacity());
 const ollamaEffective = () => effectiveOllama(config, readSettings(runtimeDir));
+// Kachel "Ollama" der Oberfläche: letzter bekannter Verbindungsstand (wartet nie auf das Netz, frischt im Hintergrund auf).
+function ollamaCard() {
+  const eff = ollamaEffective();
+  if (!eff.enabled) return { enabled: false };
+  const hit = ollamaProbe.peek(eff.url);
+  return { enabled: true, url: eff.url, reachable: hit ? hit.reachable : null, error: hit?.error || null, checkedAt: hit?.checkedAt ? new Date(hit.checkedAt).toISOString() : null,
+    models: hit?.models || [], loaded: (hit?.loaded || []).map((m) => m.name), cpuOnly: Boolean(hit?.cpuOnly) };
+}
 // Chat mit Ollama (Reiter "Chat"): feste Werkzeugliste, schreibende Aktionen nur nach Klick. Die Aktionen laufen über dieselben
 // Befehle wie die Knöpfe der Oberfläche (uiAction).
 let uiAction = null;
