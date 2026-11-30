@@ -15,14 +15,16 @@ const fakeFetch = (routes) => async (url) => {
 };
 const tags = { models: [{ name: 'llama3.1:8b', size: 4.6e9, details: { parameter_size: '8.0B' } }, { name: 'qwen2.5:3b', size: 1.8e9, details: {} }] };
 
-test('settings override config, the environment overrides settings and locks the address', () => {
+test('settings override the environment default, which overrides config; the address stays editable', () => {
   const settings = { url: 'http://ollama.example:11434', tasks: { triage: { model: 'qwen2.5:3b' } } };
   const eff = effectiveOllama(config, settings, {});
   assert.equal(eff.url, 'http://ollama.example:11434');
   assert.equal(eff.tasks.triage.model, 'qwen2.5:3b');
   assert.equal(eff.tasks.polish.model, 'qwen2.5:1.5b');
-  const locked = effectiveOllama(config, settings, { ARDAI_OLLAMA_URL: 'http://env:11434/' });
-  assert.deepEqual([locked.url, locked.urlLocked], ['http://env:11434', true]);
+  const withEnv = effectiveOllama(config, settings, { ARDAI_OLLAMA_URL: 'http://env:11434/' });
+  assert.deepEqual([withEnv.url, withEnv.urlLocked], ['http://ollama.example:11434', false]);
+  const envOnly = effectiveOllama(config, { tasks: {} }, { ARDAI_OLLAMA_URL: 'http://env:11434/' });
+  assert.deepEqual([envOnly.url, envOnly.urlDefault], ['http://env:11434', 'http://env:11434']);
   assert.equal(effectiveOllama(config, { enabled: false }, {}).enabled, false);
   assert.equal(effectiveOllama({}, {}, {}).enabled, false, 'ohne Adresse nicht eingerichtet');
 });
