@@ -364,6 +364,19 @@ vorhandenem Docker-Zugriff keine Phasentests einzuplanen. Container, die ein Age
 Bereinigung. Der Arbeitsbereich wird unter demselben absoluten Pfad gemountet, damit die Bind-Mount-Quellen von
 Docker-Befehlen auf dem Host stimmen.
 
+## Zusatzpakete für die bearbeiteten Projekte
+
+Der Container läuft ohne Root-Rechte, deshalb lassen sich Systempakete nicht zur Laufzeit nachinstallieren. Was ein Projekt zusätzlich braucht
+(zum Beispiel `ffmpeg`), kommt beim Bauen ins Image:
+
+```bash
+docker build --build-arg ARDAI_APT_PACKAGES="ffmpeg" -t ardai:latest .
+```
+
+Mehrere Pakete mit Leerzeichen trennen. Die Liste steht danach unter Einstellungen → Projekte. Pakete des Projekts selbst (npm, pip, …) gehören
+nicht ins Image: sie installiert der Befehl „Einrichtung des Arbeitsverzeichnisses“ der Projektkonfiguration (zum Beispiel `npm ci`) vor dem
+Start eines Agenten, nur wenn sich Befehl oder Lock-Datei geändert haben.
+
 ## CPU-Priorität
 
 ardai läuft standardmäßig als Hintergrundlast: `cpu_shares: 256` (`ARDAI_CPU_SHARES`, Docker-Standard 1024). Das

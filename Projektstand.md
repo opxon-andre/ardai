@@ -53,6 +53,14 @@ Stand der Schritte (Branch `ardai-cloud`, enthält `main` plus Cloud-Arbeit; Mer
 Noch zu tun in der Zentrale: Layout der Oberfläche überarbeiten (am Worker orientieren: Kapazitäten, Aufgaben); optional
 Passwortprüfung per Challenge, bevor der Worker Daten sendet; optional harte Drosselung der Schritt-Pushes.
 
+## Ollama, Embeddings, Zusatzpakete
+
+- Die Ollama-Adresse ist in den Einstellungen änderbar; `ARDAI_OLLAMA_URL` ist nur die Vorgabe. Die Embeddings des Code Review Graph
+  laufen über dieselbe Ollama-Instanz (Aufgabe `embed`, Standardmodell `qwen3-embedding:0.6b`); eine selbst gesetzte
+  `CRG_OPENAI_BASE_URL` geht vor. Die Kachel „Ollama“ auf der Steuerungsseite zeigt den Verbindungsstand.
+- Systempakete für bearbeitete Projekte (z. B. ffmpeg) kommen per Build-Argument `ARDAI_APT_PACKAGES` ins Image (siehe `CONTAINER.md`);
+  projekteigene Pakete installiert der Befehl „Einrichtung des Arbeitsverzeichnisses“ (`setup.command`, nur lokal, nie über die Zentrale).
+
 ## Bekannte Grenzen und Fallstricke
 
 - Nicht mit echten Systemen geprüft: Anmeldung über OIDC/Keycloak, Git-Import über HTTPS mit echtem Remote, Übernahme eines halb

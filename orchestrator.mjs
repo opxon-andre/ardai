@@ -60,6 +60,7 @@ import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
 import { makeT } from './lib/i18n.mjs';
 import { planPhaseTests, phaseTestsEnabled, phaseTestsControl } from './lib/phasetests.mjs';
 import { RUNNABLE, depsDone as dependenciesDone, selectTask as selectPlannedTask, stallInfo, describeStall } from './lib/planning.mjs';
+import { runWorktreeSetup } from './lib/worktree-setup.mjs';
 import { hintsMarkdown, collectHints } from './lib/hints.mjs';
 import { formatLine, listLogs, tailActivity, parseLogName, agentKind } from './lib/activity.mjs';
 import { taskUsage, weeklyLimitHit, contextTokensFromLine } from './lib/usage.mjs';
@@ -373,6 +374,7 @@ async function startTask(agent, task) {
   }
   log(`${task.id}: Git-Vorbereitung in ${((performance.now() - gitStarted) / 1000).toFixed(1)} s abgeschlossen.`);
   applyCloudTakeover(task, wt);
+  await setupWorktree(task, wt);
   await refreshCodeGraph(wt);
   let securedStepAt = 0;
   try { securedStepAt = Number(JSON.parse(fs.readFileSync(path.join(wt, '.orchestrator-run', 'step-done.json'), 'utf8')).at) || 0; } catch { /* kein Marker */ }
@@ -904,6 +906,17 @@ async function cloudPullTick() {
   finally { pullBusy = false; }
 }
 // Übernahme von einem anderen Worker (läuft im Runner, vor dem Start des Agenten): Stand des Vorgängers aus dem Checkpoint, Handoff der Zentrale.
+// Projektspezifische Einrichtung des Worktrees (setup.command der lokalen Projektdatei), bevor der Agent startet.
+async function setupWorktree(task, wt) {
+  const command = config.setup?.command;
+  if (!command) return;
+  log(`${task.id}: Einrichtung des Worktrees: ${command}`);
+  const r = await runWorktreeSetup({ git, wt, command, timeoutMinutes: Number(config.setup?.timeoutMinutes) || 20 });
+  if (!r.ran) return;
+  if (r.ok) log(`${task.id}: Einrichtung in ${r.seconds} s abgeschlossen.`);
+  else { addNote(task, `Einrichtung des Worktrees (${command}) fehlgeschlagen: ${r.error}`); log.warn(`${task.id}: Einrichtung fehlgeschlagen: ${r.error}
+${r.output}`); }
+}
 function applyCloudTakeover(task, wt) {
   if (!cloudClaims.get(task.id)) return;
   try {
@@ -2354,7 +2367,7 @@ async function startUi({ open = false } = {}) {
     t,
     log,
     page: (token) => uiHtml(token, false),
-    pages: { '/projects': (token) => buildProjectsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: cloudProjectName() }), '/cloud': (token) => buildCloudHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: cloudProjectName() }) },
+    pages: { '/projects': (token) => buildProjectsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: cloudProjectName(), extraPackages: String(process.env.ARDAI_APT_PACKAGES || '').trim() }), '/cloud': (token) => buildCloudHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: cloudProjectName() }) },
     agents: (token) => buildAgentsHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     instances: (token) => buildInstancesHtml({ token, brand, language: config.language, projectRoot: repoRoot, projectName: projectList().find((p) => p.id === project.projectId)?.name || path.basename(repoRoot) }),
     chatVisible,
@@ -2423,7 +2436,7 @@ async function startUi({ open = false } = {}) {
       if (action === 'project-settings-save') {
         const entry = localProjectEntries().find((p) => p.id === String(body.id || ''));
         if (!entry) throw new Error('Projekt unbekannt.');
-        const done = await saveProjectSettings(entry.root, { name: entry.name, remote: body.remote, baseBranch: body.baseBranch, integrationBranch: body.integrationBranch, tracker: body.tracker, agents: body.agents, credentials: body.credentials },
+        const done = await saveProjectSettings(entry.root, { name: entry.name, remote: body.remote, baseBranch: body.baseBranch, integrationBranch: body.integrationBranch, tracker: body.tracker, agents: body.agents, setup: body.setup, credentials: body.credentials },
           { askpassScript: fileURLToPath(new URL('./docker/git-askpass.mjs', import.meta.url)) });
         log.info(`Projekt ${entry.name}: Einstellungen gespeichert${done.credentialsWritten.length ? ` (Zugangsdaten: ${done.credentialsWritten.join(', ')})` : ''}`);
         return `Gespeichert.${entry.id === project.projectId ? ' Änderungen wirken nach „Neu laden“ oder einem Neustart.' : ' Wirkt beim nächsten Öffnen des Projekts.'}`;
