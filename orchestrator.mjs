@@ -272,11 +272,15 @@ function addNote(task, note) {
 
 // Wochenlimit je Agentenfamilie (Prozent des Wochenfensters, im State, per Schieberegler gesetzt). Bei Erreichen werden keine
 // neuen Aufgaben mehr gestartet, bis das Fenster zurückgesetzt wird oder das Limit angehoben wird; laufende Aufgaben laufen aus.
+const processStartedAt = Date.now();
 function weeklyLimitReached(name) {
   const kind = config.agents[name]?.kind;
   const limit = state.weeklyLimit?.[kind];
   if (!kind || !(limit > 0 && limit < 100)) return false;
-  return weeklyLimitHit(capacityNow()?.[kind], limit);
+  const capacity = capacityNow()?.[kind];
+  // Verbrauchsdaten fehlen noch (kurz nach dem Start): lieber warten, als über dem Limit zu starten.
+  if (!capacity && Date.now() - processStartedAt < 5 * 60_000) return true;
+  return weeklyLimitHit(capacity, limit);
 }
 
 function isAvailable(name) {
@@ -2206,6 +2210,9 @@ async function cmdRun(args, { source = null } = {}) {
     processInbox({ only: INSTANT_COMMANDS }).catch((err) => log('Inbox:', err.message));
   }, 1000).unref();
 
+  // Wochenlimits und Kontingente brauchen Verbrauchsdaten: vor dem ersten Takt laden (höchstens 30 s), damit nach einem Neustart
+  // keine Aufgabe auf einem Agent startet, der über seinem Limit liegt.
+  await Promise.race([Promise.all([reportStatistics.fresh(), usageProbe.refresh()]).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 30_000))]);
   const exitWhenIdle = args.includes('--exit-when-idle');
   let lastWaitingLog = 0;
   for (;;) {
