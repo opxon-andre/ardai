@@ -217,6 +217,7 @@ function mainAheadSnapshot() {
 }
 
 function reportData() {
+  applyEmbeddingEnv(); // auch im Oberflächenprozess: die Graph-Zählung braucht Modell und Adresse der Embeddings
   const statistics = reportStatistics.snapshot();
   const { ui: _uiConfig, ...cfg } = config; // "ui" ist hier die Server-Konfiguration, nicht die Seitensteuerung
   const overage = Object.fromEntries(Object.keys(config.agents).map((n) => [n, agentCfgFor(n).allowOverage]));
