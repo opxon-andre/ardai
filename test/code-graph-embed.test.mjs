@@ -63,3 +63,13 @@ test('Vektor-Cache: Standardort im Laufzeitordner, eigener Pfad mit Variablen, a
   assert.match(EMBED_SCRIPT, /ARDAI_EMBED_CACHE/);
   assert.match(EMBED_SCRIPT, /text_hash, provider/);
 });
+
+test('provider name follows the graph tool: model and address (host, non-default port, path) identify the vectors', async () => {
+  const { embeddingProviderName } = await import('../lib/code-graph-embed.mjs');
+  const name = (url) => embeddingProviderName({ CRG_OPENAI_BASE_URL: url, CRG_OPENAI_MODEL: 'qwen3-embedding:0.6b' });
+  assert.equal(name('http://127.0.0.1:11434/v1'), 'openai:qwen3-embedding:0.6b@http://127.0.0.1:11434/v1');
+  assert.equal(name('http://Ollama.example:11434/v1/'), 'openai:qwen3-embedding:0.6b@http://ollama.example:11434/v1');
+  assert.equal(name('https://gw.example:443/openai/v1/embeddings'), 'openai:qwen3-embedding:0.6b@https://gw.example/openai/v1');
+  assert.notEqual(name('http://127.0.0.1:11434/v1'), name('http://ollama.example:11434/v1'), 'a new address means new vectors');
+  assert.equal(embeddingProviderName({}), null);
+});

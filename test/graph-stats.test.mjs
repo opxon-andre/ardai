@@ -119,3 +119,19 @@ test('CLI reports include completed graph statistics in live and exported report
     assert.doesNotMatch(html, /Statistik wird geladen/);
   }
 });
+
+test('only vectors of the current provider (model and address) count; vectors of an earlier address are stale', async (t) => {
+  const { file } = fixture(t);
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE embeddings(qualified_name TEXT, vector BLOB, text_hash TEXT, provider TEXT);
+    INSERT INTO embeddings VALUES ('a','x','1','openai:m@http://old.example:11434/v1'),('b','x','2','openai:m@http://127.0.0.1:11434/v1');`);
+  db.close();
+  const saved = { url: process.env.CRG_OPENAI_BASE_URL, model: process.env.CRG_OPENAI_MODEL };
+  t.after(() => { for (const [k, v] of [['CRG_OPENAI_BASE_URL', saved.url], ['CRG_OPENAI_MODEL', saved.model]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.CRG_OPENAI_BASE_URL = 'http://127.0.0.1:11434/v1'; process.env.CRG_OPENAI_MODEL = 'm';
+  assert.equal((await readGraphs([{ name: 'x', dir: 'd', file }]))[0].vectors, 1);
+  process.env.CRG_OPENAI_BASE_URL = 'http://new.example:11434/v1';
+  assert.equal((await readGraphs([{ name: 'x', dir: 'd', file }]))[0].vectors, 0);
+  delete process.env.CRG_OPENAI_BASE_URL;
+  assert.equal((await readGraphs([{ name: 'x', dir: 'd', file }]))[0].vectors, 2, 'without a configured address all vectors count');
+});
