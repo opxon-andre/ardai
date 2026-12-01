@@ -1031,9 +1031,22 @@ const ollamaEffective = () => effectiveOllama(config, readSettings(runtimeDir));
 // Embeddings des Code Review Graph folgen den Ollama-Einstellungen. Eine selbst gesetzte CRG_OPENAI_BASE_URL in der Umgebung geht vor.
 const CRG_KEYS = ['CRG_OPENAI_BASE_URL', 'CRG_OPENAI_API_KEY', 'CRG_OPENAI_MODEL', 'CRG_OPENAI_DIMENSION', 'CRG_ACCEPT_CLOUD_EMBEDDINGS'];
 let derivedEmbedUrl = null;
-function embeddingsExternal() { return Boolean(process.env.CRG_OPENAI_BASE_URL) && process.env.CRG_OPENAI_BASE_URL !== derivedEmbedUrl; }
+// Die Einstellungen (Oberfläche) gelten, solange Ollama und die Aufgabe "embed" aktiv sind: eine von außen gesetzte CRG_OPENAI_BASE_URL
+// (Umgebung, .ardai.env) wird dann überstimmt und einmal im Log und in der Kachel gemeldet. Nur bei abgeschaltetem Ollama bleibt sie gültig.
+let embedForeignUrl = null;
+function embeddingsExternal() {
+  const set = process.env.CRG_OPENAI_BASE_URL;
+  if (!set || set === derivedEmbedUrl) return false;
+  const eff = ollamaEffective();
+  return !(eff.enabled && eff.tasks.embed.enabled);
+}
 function applyEmbeddingEnv() {
   if (embeddingsExternal()) return;
+  const foreign = process.env.CRG_OPENAI_BASE_URL;
+  if (foreign && foreign !== derivedEmbedUrl && foreign !== embedForeignUrl) {
+    embedForeignUrl = foreign;
+    log(`Achtung: CRG_OPENAI_BASE_URL (${foreign}) aus Umgebung oder .ardai.env wird ignoriert; die Ollama-Einstellungen gelten.`);
+  }
   const env = embeddingEnv(ollamaEffective());
   for (const key of CRG_KEYS) { if (env[key] !== undefined) process.env[key] = env[key]; else delete process.env[key]; }
   const next = env.CRG_OPENAI_BASE_URL || null;
@@ -1041,7 +1054,7 @@ function applyEmbeddingEnv() {
 }
 function ollamaCard() {
   const eff = ollamaEffective();
-  const embed = { external: embeddingsExternal(), model: eff.tasks.embed.model, active: eff.enabled && eff.tasks.embed.enabled };
+  const embed = { external: embeddingsExternal(), overridden: embedForeignUrl, running: embedJobs.size, graphs: (graphStatistics.data.graphs || []).filter((g) => g.embeddable).map((g) => ({ name: g.name, vectors: g.vectors, embeddable: g.embeddable })), model: eff.tasks.embed.model, active: eff.enabled && eff.tasks.embed.enabled };
   if (!eff.enabled) return { enabled: false, embed, calls: ollamaStats.snapshot() };
   const hit = ollamaProbe.peek(eff.url);
   return { enabled: true, url: eff.url, calls: ollamaStats.snapshot(), reachable: hit ? hit.reachable : null, error: hit?.error || null, checkedAt: hit?.checkedAt ? new Date(hit.checkedAt).toISOString() : null,

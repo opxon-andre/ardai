@@ -61,6 +61,9 @@ Passwortprüfung per Challenge, bevor der Worker Daten sendet; optional harte Dr
   (`lib/ollama-stats.mjs`). Embedding-Jobs starten nur, wenn Ollama erreichbar ist und das Modell vorhanden ist; sonst pausieren
   sie still (jeder Versuch ohne Ollama erzeugt viele fehlschlagende Anfragen samt DNS-Abfragen). Ein Hostname statt IP/127.0.0.1
   in der Adresse erzeugt bei jeder neuen Verbindung eine DNS-Abfrage.
+  Rangfolge der Embedding-Adresse: Einstellungen (Oberfläche) vor allem anderen, solange Ollama und die Aufgabe „embed“ aktiv sind;
+  eine fremde `CRG_OPENAI_BASE_URL` (Umgebung, `.ardai.env`) wird dann ignoriert und in Log und Kachel gemeldet. Die Kachel zeigt den
+  Live-Fortschritt (Vektoren je Graph).
 - Systempakete für bearbeitete Projekte (z. B. ffmpeg) kommen per Build-Argument `ARDAI_APT_PACKAGES` ins Image (siehe `CONTAINER.md`);
   projekteigene Pakete installiert der Befehl „Einrichtung des Arbeitsverzeichnisses“ (`setup.command`, nur lokal, nie über die Zentrale).
 
