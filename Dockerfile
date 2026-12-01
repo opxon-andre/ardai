@@ -29,6 +29,8 @@ COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec
 WORKDIR /opt/ardai
 # Default time zone for log lines and times in the UI (the base image runs in UTC); override with TZ in the compose file.
 ENV TZ=Europe/Berlin
+# Nach einem Neustart des Containers kommt sonst nur die Oberfläche zurück: der Runner startet selbst, wenn Arbeit unterbrochen wurde.
+ENV ARDAI_AUTO_RUNNER=1
 COPY package.json config.json brand.json orchestrator.mjs central.mjs LICENSE AGENT_PROTOCOL.md ./
 COPY lib/ ./lib/
 COPY assets/ ./assets/

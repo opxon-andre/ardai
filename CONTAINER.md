@@ -364,6 +364,14 @@ vorhandenem Docker-Zugriff keine Phasentests einzuplanen. Container, die ein Age
 Bereinigung. Der Arbeitsbereich wird unter demselben absoluten Pfad gemountet, damit die Bind-Mount-Quellen von
 Docker-Befehlen auf dem Host stimmen.
 
+## Runner im Container
+
+Der Container startet standardmäßig nur die Oberfläche (`serve`); der Runner, der die Aufgaben abarbeitet, ist ein Kindprozess davon.
+Damit nach einem Neustart des Containers nicht alles stillsteht, ist im Image `ARDAI_AUTO_RUNNER=1` gesetzt: Läuft kein Runner, aber
+Aufgaben waren laufend oder unterbrochen, startet ardai ihn selbst (Prüfung alle 30 Sekunden, im Log „Runner wird gestartet“).
+Startbereite Aufgaben starten nicht von allein; dafür gibt es den Knopf „Starten“ an der Aufgabe, der den Runner mit startet,
+und oben den Knopf „Runner starten“. Abschalten: `ARDAI_AUTO_RUNNER=0` im Compose.
+
 ## Zusatzpakete für die bearbeiteten Projekte
 
 Der Container läuft ohne Root-Rechte, deshalb lassen sich Systempakete nicht zur Laufzeit nachinstallieren. Was ein Projekt zusätzlich braucht

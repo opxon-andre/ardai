@@ -1685,7 +1685,7 @@ async function sendOrApply(cmd, args) {
   if (['stop', 'clean'].includes(cmd) || (cmd === 'bulk' && ['stop', 'clean'].includes(args[0]))) await flushSourceActions();
   save();
   if ((['retry', 'answer'].includes(cmd) || (cmd === 'bulk' && args[0] === 'retry')) && !isRunner && !runnerAlive()) {
-    if (config.autoStartRunner || args.includes('--start')) return `${message} ${spawnRunner()}`;
+    if (autoRunnerEnabled() || args.includes('--start')) return `${message} ${spawnRunner()}`;
     return `${message} No runner running / Kein Runner läuft. Start: ${brand.cli} run (oder --start).`;
   }
   return message;
@@ -1813,6 +1813,21 @@ async function workCommand(src) {
 
 // Startet "ardai work …" als eigenen Hintergrundprozess (z. B. aus der Web-Oberfläche).
 let runnerSpawnedAt = 0;
+// Runner automatisch starten: Einstellung autoStartRunner oder Umgebung ARDAI_AUTO_RUNNER=1 (im Container-Image gesetzt, weil dort
+// nach einem Neustart sonst nur die Oberfläche zurückkommt und nichts mehr arbeitet).
+const autoRunnerEnabled = () => Boolean(config.autoStartRunner) || /^(1|true|yes|on)$/i.test(String(process.env.ARDAI_AUTO_RUNNER || ''));
+// Im Oberflächenprozess (serve): läuft kein Runner, aber Arbeit war im Gang (laufend/unterbrochen), startet ardai ihn selbst.
+// Startbereite Aufgaben starten nicht von allein: das bleibt dem Knopf "Starten" vorbehalten.
+function ensureRunner() {
+  if (isRunner || !autoRunnerEnabled() || runnerAlive() || Date.now() - runnerSpawnedAt < 60_000) return;
+  try {
+    reloadState();
+    const open = state.tasks.filter((x) => ['running', 'interrupted'].includes(x.status));
+    if (!open.length) return;
+    log(`Kein Runner, aber ${open.length} Aufgabe(n) laufend oder unterbrochen (${open.map((x) => x.id).join(', ')}): Runner wird gestartet.`);
+    spawnRunner();
+  } catch (error) { log('Runner-Start:', error.message); }
+}
 function spawnRunner(source = null) {
   runnerSpawnedAt = Date.now();
   const logFile = path.join(runtimeDir, 'runner.log');
@@ -2542,6 +2557,7 @@ Gegenstelle gesperrt: ${result.remoteReleased.join(', ')}` : ''}`;
       if (action === 'project-open') {
         return { message: 'Projekt wird geöffnet.', url: await openProject(body.id, { host: uiSettings.host }) };
       }
+      if (action === 'runner-start') return (isRunner || runnerAlive()) ? 'Der Runner läuft bereits.' : spawnRunner();
       if (reloadRequested && action === 'reload') throw new Error(t('reload.waiting'));
       if (action === 'reload') {
         if (isRunner) {
@@ -2599,6 +2615,7 @@ async function cmdServe(args) {
   fs.mkdirSync(runtimeDir, { recursive: true });
   await startUi({ open: !args.includes('--no-open') });
   log('Strg+C beendet die Web-Oberfläche.');
+  if (autoRunnerEnabled()) { setTimeout(ensureRunner, 15_000).unref(); setInterval(ensureRunner, 30_000).unref(); }
   await new Promise(() => {}); // läuft, bis der Prozess beendet wird
 }
 
@@ -2789,7 +2806,7 @@ Branch fehlt hier (Quelle muss ihn zuerst pushen): ${missing.join(', ')}` : '');
 Nichts übernommen.`);
   for (const draft of merged.drafts) saveDraft(draftsPath(), draft);
   const message = await sendOrApply('state-import', [bundle]);
-  if (config.autoStartRunner && !isRunner && !runnerAlive() && report.imported.length) spawnRunner();
+  if (autoRunnerEnabled() && !isRunner && !runnerAlive() && report.imported.length) spawnRunner();
   return { dryRun: false, imported: report.imported, missingBranches: [], summary, message };
 }
 

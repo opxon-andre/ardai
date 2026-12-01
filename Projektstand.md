@@ -66,6 +66,10 @@ Passwortprüfung per Challenge, bevor der Worker Daten sendet; optional harte Dr
 
 ## Bekannte Grenzen und Fallstricke
 
+- Container: `serve` ist nur die Oberfläche, der Runner ist ein abgekoppelter Kindprozess und überlebt keinen Neustart des
+  Containers. Das Image setzt deshalb `ARDAI_AUTO_RUNNER=1` (`ensureRunner()` in `orchestrator.mjs`): bei laufenden oder
+  unterbrochenen Aufgaben ohne Runner startet er automatisch; „Starten“ an einer Aufgabe startet ihn ebenfalls.
+
 - Nicht mit echten Systemen geprüft: Anmeldung über OIDC/Keycloak, Git-Import über HTTPS mit echtem Remote, Übernahme eines halb
   fertigen Tickets durch einen zweiten Worker im laufenden Orchestrator, Reverse-Proxy mit Long-Poll.
 - Scheitert Jira-Import oder Start eines gezogenen Tickets, bleibt die Reservierung bis zu 10 Minuten bestehen.
