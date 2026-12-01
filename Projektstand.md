@@ -57,7 +57,10 @@ Passwortprüfung per Challenge, bevor der Worker Daten sendet; optional harte Dr
 
 - Die Ollama-Adresse ist in den Einstellungen änderbar; `ARDAI_OLLAMA_URL` ist nur die Vorgabe. Die Embeddings des Code Review Graph
   laufen über dieselbe Ollama-Instanz (Aufgabe `embed`, Standardmodell `qwen3-embedding:0.6b`); eine selbst gesetzte
-  `CRG_OPENAI_BASE_URL` geht vor. Die Kachel „Ollama“ auf der Steuerungsseite zeigt den Verbindungsstand.
+  `CRG_OPENAI_BASE_URL` geht vor. Die Kachel „Ollama“ auf der Steuerungsseite zeigt den Verbindungsstand und Aufrufzähler seit Start
+  (`lib/ollama-stats.mjs`). Embedding-Jobs starten nur, wenn Ollama erreichbar ist und das Modell vorhanden ist; sonst pausieren
+  sie still (jeder Versuch ohne Ollama erzeugt viele fehlschlagende Anfragen samt DNS-Abfragen). Ein Hostname statt IP/127.0.0.1
+  in der Adresse erzeugt bei jeder neuen Verbindung eine DNS-Abfrage.
 - Systempakete für bearbeitete Projekte (z. B. ffmpeg) kommen per Build-Argument `ARDAI_APT_PACKAGES` ins Image (siehe `CONTAINER.md`);
   projekteigene Pakete installiert der Befehl „Einrichtung des Arbeitsverzeichnisses“ (`setup.command`, nur lokal, nie über die Zentrale).
 

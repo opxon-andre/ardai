@@ -30,6 +30,7 @@ function ownQuestion(task, { blocking, hint, options, recommendation, ...text },
   state.questions.push(attachDecision(q, { options, recommendation, source: 'ardai' }));
   return q;
 }
+import { createStats, instrumentFetch } from './lib/ollama-stats.mjs';
 import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama, embeddingEnv } from './lib/ollama-service.mjs';
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
 import { buildAgentsHtml } from './lib/agents-ui.mjs';
@@ -506,19 +507,26 @@ async function refreshEmbeddings(py, wt, { wait = false } = {}) {
   if (embedJobs.has(wt)) { log(`${name}: Embeddings werden bereits aufgefrischt.`); return; }
   const external = externalRefreshRunning(wt);
   if (external) { log(`${name}: externer Graph-Refresh läuft (PID ${external}), Embeddings entfallen hier.`); return; }
-  const started = performance.now();
   embedTried.set(wt, Date.now());
+  // Ollama zuerst prüfen: ist es nicht erreichbar, startet kein Job (er würde nur viele fehlschlagende Anfragen samt DNS-Abfragen erzeugen).
+  if (!(await embedOllamaReady())) { ollamaStats.embedSkipped(); return; }
+  if (embedJobs.has(wt)) return; // währenddessen hat ein anderer Aufruf den Job gestartet
+  const started = performance.now();
   const cache = embedCachePath(config.codeGraph, { runtimeDir, expand: expandEnv });
   const job = shAsync(py, ['-c', EMBED_SCRIPT, wt], { check: false, env: { ...process.env, ARDAI_EMBED_CACHE: cache }, timeout: opts.timeoutMinutes * 60_000, maxBuffer: 16 * 1024 * 1024 })
     .then((r) => {
       const secs = ((performance.now() - started) / 1000).toFixed(0);
       if (r.code === 0) {
         const summary = parseEmbedSummary(r.stdout);
-        log(`${name}: Embeddings aufgefrischt: ${describeEmbedSummary(summary, secs)}.`);
+        ollamaStats.embedRun({ ok: true, vectors: summary?.embedded || 0 });
+        log(`${name}: Embeddings aufgefrischt:${describeEmbedSummary(summary, secs)}.`);
         // Nichts Neues eingebettet, aber noch Lücken (z. B. Knoten ohne Text): die Wiederaufnahme pausiert deutlich länger.
         if (summary && summary.embedded === 0 && summary.coverage !== null && summary.coverage < 1) embedTried.set(wt, Date.now() + 5 * opts.resumeMinutes * 60_000);
       }
-      else log(`${name}: Embeddings fehlgeschlagen nach ${secs} s (wird im Takt fortgesetzt):`, String(r.stderr || r.stdout || `Exit ${r.code}`).trim().split(/\r?\n/).slice(-2).join(' '));
+      else {
+        ollamaStats.embedRun({ ok: false });
+        log(`${name}: Embeddings fehlgeschlagen nach ${secs} s (wird im Takt fortgesetzt):`, String(r.stderr || r.stdout || `Exit ${r.code}`).trim().split(/\r?\n/).slice(-2).join(' '));
+      }
     })
     .catch((err) => log(`${name}: Embeddings fehlgeschlagen (wird im Takt fortgesetzt):`, err.message))
     .finally(() => { embedJobs.delete(wt); graphStatistics.invalidate(); });
@@ -527,6 +535,21 @@ async function refreshEmbeddings(py, wt, { wait = false } = {}) {
   if (!wait) return;
   const finished = await Promise.race([job.then(() => true), new Promise((r) => setTimeout(() => r(false), opts.waitSeconds * 1000).unref())]);
   if (!finished) log(`${name}: Embeddings laufen im Hintergrund weiter, der Agent startet jetzt.`);
+}
+
+// Embeddings laufen über Ollama (außer eine eigene CRG_OPENAI_BASE_URL ist gesetzt oder Ollama/Embeddings sind aus: dann nicht
+// zuständig). Ohne erreichbares Ollama startet kein Job; der Wechsel erreichbar/nicht erreichbar wird nur einmal protokolliert.
+let embedOllamaUp = null;
+async function embedOllamaReady() {
+  const eff = ollamaEffective();
+  if (embeddingsExternal() || !eff.enabled || !eff.tasks.embed.enabled) return true;
+  const hit = await ollamaProbe(eff.url);
+  const up = Boolean(hit.reachable && hit.models.some((m) => m.name.replace(/:latest$/, '') === eff.tasks.embed.model.replace(/:latest$/, '')));
+  if (up !== embedOllamaUp) {
+    embedOllamaUp = up;
+    log(up ? 'Ollama erreichbar: Embeddings werden fortgesetzt.' : `Ollama nicht erreichbar oder Embedding-Modell fehlt (${hit.error || eff.tasks.embed.model}): Embeddings pausieren.`);
+  }
+  return up;
 }
 
 // Im Takt: Graphen mit Knoten ohne Vektor (laut Statistikabfrage) im Hintergrund vervollständigen, höchstens alle
@@ -540,6 +563,7 @@ function resumeEmbeddings() {
   for (const graph of graphStatistics.data.graphs || []) {
     if (!graph.dir || !needsEmbedding(graph) || embedJobs.has(graph.dir) || graphJobs.has(graph.dir)) continue;
     if (Date.now() - (embedTried.get(graph.dir) || 0) < opts.resumeMinutes * 60_000) continue;
+    if (embedOllamaUp === false && !ollamaProbe.peek(ollamaEffective().url)?.reachable) continue; // Ollama weg: still warten, kein Versuch
     log(`${path.basename(graph.dir)}: ${graph.embeddable - graph.vectors} Knoten ohne Vektor, Embeddings werden fortgesetzt.`);
     void refreshEmbeddings(py, graph.dir);
   }
@@ -781,6 +805,8 @@ const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 // Vorentscheidung blockierender Fragen mit Ollama (ollama.triage.enabled): nur Vorschläge in der Oberfläche, asynchron mit
 // Zeitlimit; ohne Ollama oder bei jedem Fehler bleibt alles wie bisher. Gleichartige Fragen derselben Aufgabe werden gebündelt.
 // Einstellungen (Oberfläche) und Erreichbarkeit/Modellprüfung: fehlt Ollama oder das Modell, bleibt die Frage wie bisher offen.
+const ollamaStats = createStats();
+instrumentFetch(ollamaStats, () => ollamaEffective().url);
 const ollamaProbe = createProbe();
 // Anmeldung der Agenten über die Weboberfläche (Einstellungen > Anmeldung); der Status steht auch in den Kacheln der Steuerungsseite.
 // ---- ardai cloud (Worker-Seite) ----
@@ -1012,9 +1038,9 @@ function applyEmbeddingEnv() {
 function ollamaCard() {
   const eff = ollamaEffective();
   const embed = { external: embeddingsExternal(), model: eff.tasks.embed.model, active: eff.enabled && eff.tasks.embed.enabled };
-  if (!eff.enabled) return { enabled: false, embed };
+  if (!eff.enabled) return { enabled: false, embed, calls: ollamaStats.snapshot() };
   const hit = ollamaProbe.peek(eff.url);
-  return { enabled: true, url: eff.url, reachable: hit ? hit.reachable : null, error: hit?.error || null, checkedAt: hit?.checkedAt ? new Date(hit.checkedAt).toISOString() : null,
+  return { enabled: true, url: eff.url, calls: ollamaStats.snapshot(), reachable: hit ? hit.reachable : null, error: hit?.error || null, checkedAt: hit?.checkedAt ? new Date(hit.checkedAt).toISOString() : null,
     models: hit?.models || [], loaded: (hit?.loaded || []).map((m) => m.name), cpuOnly: Boolean(hit?.cpuOnly), embed, embedModelMissing: Boolean(hit?.reachable && embed.active && !hit.models.some((m) => m.name.replace(/:latest$/, '') === embed.model.replace(/:latest$/, ''))) };
 }
 // Chat mit Ollama (Reiter "Chat"): feste Werkzeugliste, schreibende Aktionen nur nach Klick. Die Aktionen laufen über dieselben
