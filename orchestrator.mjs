@@ -567,6 +567,7 @@ function resumeEmbeddings() {
   graphStatistics.snapshot(); // liest die Zahlen neu, wenn sich etwas geändert hat
   for (const graph of graphStatistics.data.graphs || []) {
     if (!graph.dir || !needsEmbedding(graph) || embedJobs.has(graph.dir) || graphJobs.has(graph.dir)) continue;
+    if (config.agents[graph.name] && !agentCfgFor(graph.name).enabled) continue; // Graph eines abgeschalteten Agents: nicht auf Vorrat berechnen
     if (Date.now() - (embedTried.get(graph.dir) || 0) < opts.resumeMinutes * 60_000) continue;
     if (embedOllamaUp === false && !ollamaProbe.peek(ollamaEffective().url)?.reachable) continue; // Ollama weg: still warten, kein Versuch
     log(`${path.basename(graph.dir)}: ${graph.embeddable - graph.vectors} Knoten ohne Vektor, Embeddings werden fortgesetzt.`);
