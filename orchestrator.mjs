@@ -57,7 +57,7 @@ import { restoreFromCheckpoint, applyCenterHandoff, saveHandoff, loadHandoff, dr
 import { buildProjectsHtml } from './lib/projects-ui.mjs';
 import { slugOf } from './lib/cloud/project-bundle.mjs';
 import { receiveReload, prepareReload } from './lib/reload.mjs';
-import { openBrowser, cliLaunchers, agentNice, toLocalPath } from './lib/platform.mjs';
+import { openBrowser, cliLaunchers, agentNice, toLocalPath, looksLikeOrchestrator } from './lib/platform.mjs';
 import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
 import { makeT } from './lib/i18n.mjs';
 import { planPhaseTests, phaseTestsEnabled, phaseTestsControl } from './lib/phasetests.mjs';
@@ -1337,7 +1337,8 @@ function runnerAlive() {
   if (!fs.existsSync(lockFile)) return false;
   const pid = Number(fs.readFileSync(lockFile, 'utf8'));
   if (pid === process.pid) return false;
-  try { process.kill(pid, 0); return pid; } catch { return false; }
+  try { process.kill(pid, 0); } catch { return false; }
+  return looksLikeOrchestrator(pid) ? pid : false; // PID nach Container-Neustart neu vergeben: Sperre veraltet
 }
 
 // Läuft ardai, gehen alle steuernden Befehle (answer, retry, stop, clean, work)

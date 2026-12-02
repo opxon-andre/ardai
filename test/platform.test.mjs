@@ -92,3 +92,10 @@ for (const mode of ['stop', 'timeout', 'quota-error']) {
     }
   });
 }
+
+test('a stale lock whose PID now belongs to a foreign process is not taken for a running orchestrator', async () => {
+  const { looksLikeOrchestrator } = await import('../lib/platform.mjs');
+  assert.equal(looksLikeOrchestrator(95, () => 'curl\0-s\0http://localhost\0'), false);
+  assert.equal(looksLikeOrchestrator(95, () => 'node\0/opt/ardai/orchestrator.mjs\0run\0'), true);
+  assert.equal(looksLikeOrchestrator(95, () => { throw new Error('kein /proc'); }), true);
+});
