@@ -33,6 +33,7 @@ function ownQuestion(task, { blocking, hint, options, recommendation, ...text },
 import { createStats, instrumentFetch } from './lib/ollama-stats.mjs';
 import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama, embeddingEnv } from './lib/ollama-service.mjs';
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
+import { createUsageStore, createToolParser, summarize as summarizeUsage } from './lib/usage-stats.mjs';
 import { buildAgentsHtml } from './lib/agents-ui.mjs';
 import { createAgentLogin } from './lib/agent-login.mjs';
 import { INSTRUCTIONS } from './lib/mcp-guide.mjs';
@@ -427,6 +428,9 @@ async function startTask(agent, task) {
   save();
   log(`${task.id} → ${agent} (${resume ? 'resume' : takeover ? 'Übernahme' : 'neu'})`);
 
+  const family = config.agents[agent].kind;
+  const toolParser = createToolParser(family);
+  usageStore.run(family);
   const run = new AgentRun({
     pushSteps: config.pushSteps,
     name: agent,
@@ -440,6 +444,7 @@ async function startTask(agent, task) {
     extraArgs: sizeArgs,
     onEvent: (line) => {
       scheduleReport();
+      try { for (const e of toolParser.feed(JSON.parse(line))) usageStore.toolEvent(family, e); } catch { /* keine JSON-Zeile */ }
       const ctx = contextTokensFromLine(line);
       if (ctx) task.contextTokens = ctx;
       if (verbose) for (const a of formatLine(line, config.agents[agent].kind, git.worktreeRoot)) printActivity(agent, task.id, a);
@@ -456,7 +461,7 @@ async function startTask(agent, task) {
         save();
       }
     })
-    .finally(() => { activeRuns.delete(agent); liveRuns.delete(agent); wake(); });
+    .finally(() => { activeRuns.delete(agent); liveRuns.delete(agent); usageStore.flush(); wake(); });
   activeRuns.set(agent, p);
   liveRuns.set(agent, run);
   // PID im State, damit "ardai stop" auch aus einem anderen Prozess (CLI/Web) abbrechen kann
@@ -811,7 +816,17 @@ const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 // Vorentscheidung blockierender Fragen mit Ollama (ollama.triage.enabled): nur Vorschläge in der Oberfläche, asynchron mit
 // Zeitlimit; ohne Ollama oder bei jedem Fehler bleibt alles wie bisher. Gleichartige Fragen derselben Aufgabe werden gebündelt.
 // Einstellungen (Oberfläche) und Erreichbarkeit/Modellprüfung: fehlt Ollama oder das Modell, bleibt die Frage wie bisher offen.
-const ollamaStats = createStats();
+const usageStore = createUsageStore(path.join(runtimeDir, 'usage-stats.json'));
+const ollamaStats = createStats(Date.now, (key, n) => usageStore.ollama(key, n));
+// Aus den vorhandenen Agent-Logs einmalig die bisherige Nutzung übernehmen (Familie aus dem Agentennamen im Dateinamen).
+const backfillUsage = () => {
+  try {
+    usageStore.backfill(path.join(runtimeDir, 'logs'), (base) => {
+      const name = Object.keys(config.agents).sort((a, b) => b.length - a.length).find((n) => base === n || base.endsWith(`-${n}`));
+      return name ? config.agents[name].kind : null;
+    });
+  } catch (error) { log.error('Nutzungsstatistik: Übernahme der Logs fehlgeschlagen', error); }
+};
 instrumentFetch(ollamaStats, () => ollamaEffective().url);
 const ollamaProbe = createProbe();
 // Anmeldung der Agenten über die Weboberfläche (Einstellungen > Anmeldung); der Status steht auch in den Kacheln der Steuerungsseite.
@@ -2155,8 +2170,9 @@ async function cmdRun(args, { source = null } = {}) {
   isRunner = true;
   fs.mkdirSync(runtimeDir, { recursive: true });
   fs.writeFileSync(lockFile, String(process.pid));
-  const cleanup = () => { try { fs.rmSync(lockFile); } catch { /* egal */ } };
+  const cleanup = () => { usageStore.flush(); try { fs.rmSync(lockFile); } catch { /* egal */ } };
   process.on('exit', cleanup);
+  backfillUsage();
   const onSignal = () => { log(`Beende (laufende Agenten laufen weiter; "${brand.cli} stop" beendet sie, ein Neustart setzt sie fort)`); process.exit(0); };
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
@@ -2467,6 +2483,7 @@ async function startUi({ open = false } = {}) {
       }
       if (action === 'agent-login') { if (params.get('refresh') === '1') { await agentLogin.refresh(); await usageProbe.refresh(); } return agentLogin.snapshot(); }
       if (action === 'ollama') return describeOllama({ config, settings: readSettings(runtimeDir), probe: ollamaProbe, refresh: params.get('refresh') === '1' });
+      if (action === 'usage-stats') { backfillUsage(); usageStore.flush(); return summarizeUsage(usageStore.read()); }
       if (action === 'drafts') return draftOverview();
       if (action === 'instances') return instancesOverview({ refresh: params.get('refresh') === '1' });
       return { id: projectIdentity(repoRoot), name: path.basename(repoRoot) };

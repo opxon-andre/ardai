@@ -6,7 +6,7 @@ Die Datei hält den Stand fest, nicht die Details: Details stehen im Code, in `R
 die ardai bearbeitet.
 
 **Pflege:** Wer etwas Wesentliches ändert (Architektur, Stand eines Schritts, Entscheidung, bekannte Grenze), passt diese Datei im
-selben Commit an. Nur Aktuelles, keine Historie (die steht in Git). Stand: 2026-11-27.
+selben Commit an. Nur Aktuelles, keine Historie (die steht in Git). Stand: 2026-12-02.
 
 ## Was ardai ist
 
@@ -64,6 +64,13 @@ Passwortprüfung per Challenge, bevor der Worker Daten sendet; optional harte Dr
   Rangfolge der Embedding-Adresse: Einstellungen (Oberfläche) vor allem anderen, solange Ollama und die Aufgabe „embed“ aktiv sind;
   eine fremde `CRG_OPENAI_BASE_URL` (Umgebung, `.ardai.env`) wird dann ignoriert und in Log und Kachel gemeldet. Die Kachel zeigt den
   Live-Fortschritt (Vektoren je Graph).
+- Der Graph-Server, den ardai pro Agent-Lauf startet, bekommt die `CRG_*`-Variablen ausdrücklich (Claude: `env` in der MCP-Konfiguration,
+  Codex: `env_vars`, nur Namen). Ohne sie antwortet die semantische Suche nur per Volltext (`search_mode` `fts`) statt `hybrid`; das war
+  bis dahin der Fall, die Embeddings blieben ungenutzt. Prüfen: Nutzungsstatistik, Zeile „davon mit Embeddings (hybrid)“.
+- Nutzungsstatistik (`lib/usage-stats.mjs`, Datei `usage-stats.json` im Laufzeitordner, Karte unter Einstellungen > Ollama): Tageszähler je
+  Agent-Familie (Läufe, Aufrufe des Code Review Graph je Werkzeug, Suchmodus, Shell/Dateien/Web/MCP) und Ollama (Anfragen, Embedding-Läufe,
+  Vektoren), ausgewertet für 1 Tag, 1 Woche, 1 Monat. Beim ersten Start werden die vorhandenen Agent-Logs einmalig übernommen (Tag = Laufbeginn).
+  Claude nutzte die Graph-Werkzeuge bisher nie (0 Aufrufe), Codex stark.
 - Systempakete für bearbeitete Projekte (z. B. ffmpeg) kommen per Build-Argument `ARDAI_APT_PACKAGES` ins Image (siehe `CONTAINER.md`);
   projekteigene Pakete installiert der Befehl „Einrichtung des Arbeitsverzeichnisses“ (`setup.command`, nur lokal, nie über die Zentrale).
 
