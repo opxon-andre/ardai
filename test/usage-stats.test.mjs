@@ -113,3 +113,11 @@ test('settings page has the usage statistics card', () => {
   assert.match(html, /Nutzungsstatistik/);
   assert.match(html, /api\/usage-stats/);
 });
+
+test('protocol makes the graph mandatory and tells Claude how to load the deferred tools', async () => {
+  const { taskPrompt } = await import('../lib/prompts.mjs');
+  const prompt = taskPrompt({ task: { id: 'T-1', title: 't', branch: 'b', domain: [], acceptanceCriteria: [] }, agent: 'claude', otherTasks: [] });
+  assert.match(prompt, /verpflichtend/);
+  assert.match(prompt, /select:mcp__code-review-graph__get_minimal_context_tool/);
+  assert.match(prompt, /detect_changes_tool/);
+});

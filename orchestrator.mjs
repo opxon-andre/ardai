@@ -430,6 +430,7 @@ async function startTask(agent, task) {
 
   const family = config.agents[agent].kind;
   const toolParser = createToolParser(family);
+  let graphCalls = 0, toolCalls = 0;
   usageStore.run(family);
   const run = new AgentRun({
     pushSteps: config.pushSteps,
@@ -444,14 +445,22 @@ async function startTask(agent, task) {
     extraArgs: sizeArgs,
     onEvent: (line) => {
       scheduleReport();
-      try { for (const e of toolParser.feed(JSON.parse(line))) usageStore.toolEvent(family, e); } catch { /* keine JSON-Zeile */ }
+      try { for (const e of toolParser.feed(JSON.parse(line))) { usageStore.toolEvent(family, e); if (!e.resultOnly) toolCalls += 1; if (e.category === 'graph' && !e.resultOnly) graphCalls += 1; } } catch { /* keine JSON-Zeile */ }
       const ctx = contextTokensFromLine(line);
       if (ctx) task.contextTokens = ctx;
       if (verbose) for (const a of formatLine(line, config.agents[agent].kind, git.worktreeRoot)) printActivity(agent, task.id, a);
     },
   });
   const p = run.start()
-    .then((outcome) => finishTask(agent, task, wt, outcome))
+    .then((outcome) => {
+      // Der Code Review Graph ist Pflicht (AGENT_PROTOCOL.md, Abschnitt 4): ein Lauf ohne einen einzigen Aufruf wird vermerkt und
+      // erscheint im nächsten Auftrag unter "Hinweise des Orchestrators".
+      if (config.codeGraph?.python && task.type !== 'phase-test' && toolCalls > 0 && graphCalls === 0 && !task.notes?.some((n) => String(n).includes(GRAPH_UNUSED_NOTE))) {
+        task.notes = [...(task.notes || []), `${GRAPH_UNUSED_NOTE} (${agent}). Nutze ihn zuerst (Protokoll, Abschnitt 4).`];
+        log(`${task.id}: ${agent} hat den Code Review Graph nicht benutzt.`);
+      }
+      return finishTask(agent, task, wt, outcome);
+    })
     .catch((err) => {
       log.error(`${task.id}: Fehler bei Auswertung`, err);
       // Nach einem Auswertungsfehler darf die Aufgabe nicht als "läuft" ohne Agent hängen bleiben (leere Kachel, Checkpoint ohne Worktree).
@@ -816,6 +825,7 @@ const budgetOptions = () => ({ ...BUDGET_DEFAULTS, ...(config.budget || {}) });
 // Vorentscheidung blockierender Fragen mit Ollama (ollama.triage.enabled): nur Vorschläge in der Oberfläche, asynchron mit
 // Zeitlimit; ohne Ollama oder bei jedem Fehler bleibt alles wie bisher. Gleichartige Fragen derselben Aufgabe werden gebündelt.
 // Einstellungen (Oberfläche) und Erreichbarkeit/Modellprüfung: fehlt Ollama oder das Modell, bleibt die Frage wie bisher offen.
+const GRAPH_UNUSED_NOTE = 'Der letzte Lauf hat den Code Review Graph nicht benutzt';
 const usageStore = createUsageStore(path.join(runtimeDir, 'usage-stats.json'));
 const ollamaStats = createStats(Date.now, (key, n) => usageStore.ollama(key, n));
 // Aus den vorhandenen Agent-Logs einmalig die bisherige Nutzung übernehmen (Familie aus dem Agentennamen im Dateinamen).

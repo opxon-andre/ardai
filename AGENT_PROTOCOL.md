@@ -47,19 +47,33 @@ einen Fehler gemeldet (zum Beispiel Push abgelehnt), behebe ihn zuerst; nur dann
   Beim Einzel-Deploy `--no-deps` verwenden.
 - Jira: {{jira}}
 
-## 4. Code erkunden: zuerst code-review-graph
+## 4. Code erkunden: zuerst code-review-graph (Pflicht)
 
 Der Orchestrator stellt dir das MCP `code-review-graph` mit dem Graphen
 **deines Worktrees** bereit. Er wird vor jedem Lauf aktualisiert und während
-des Laufs automatisch nachgeführt. Nutze ihn vor Grep/Glob/Read:
+des Laufs automatisch nachgeführt. Die Nutzung ist **verpflichtend**: Er spart
+viele Lesezugriffe und Tokens, und die semantische Suche findet Code auch ohne
+den genauen Namen.
 
-- Code finden: `semantic_search_nodes_tool`, `query_graph_tool`
+**Beim Start:** Zeigt deine Werkzeugliste die Graph-Werkzeuge nur als Namen
+(verzögert geladen, Tool-Suche), lade sie als allersten Schritt, bevor du Code
+suchst oder liest, zum Beispiel mit `ToolSearch` und der Anfrage
+`select:mcp__code-review-graph__get_minimal_context_tool,mcp__code-review-graph__semantic_search_nodes_tool,mcp__code-review-graph__query_graph_tool,mcp__code-review-graph__get_impact_radius_tool,mcp__code-review-graph__detect_changes_tool`.
+
+**Reihenfolge:**
+
+- Einstieg: `get_minimal_context_tool` (Überblick über Graph und Aufgabe)
+- Code finden: `semantic_search_nodes_tool` (Beschreibung statt Name möglich), `query_graph_tool`
 - Auswirkungen einer Änderung: `get_impact_radius_tool`, `get_affected_flows_tool`
 - Tests zu einer Funktion: `query_graph_tool` mit `tests_for`
 - Vor dem Commit: `detect_changes_tool`
 
-Dateien liest du nur, wenn der Graph nicht reicht. Ist das MCP nicht
-erreichbar, arbeite normal weiter und notiere es als `NOTE` in der Handoff-Datei.
+Grep, Glob und Read nur, wenn der Graph für die konkrete Frage nicht reicht
+(zum Beispiel für Textstellen, Konfigurationsdateien, Dateiinhalt). Ruft ein
+Graph-Werkzeug einen Fehler auf, korrigiere die Parameter und versuche es erneut.
+Ist das MCP wirklich nicht erreichbar, arbeite normal weiter und notiere es als
+`NOTE` in der Handoff-Datei. Der Orchestrator zählt die Graph-Aufrufe je Lauf;
+ein Lauf ganz ohne Graph-Aufruf wird der Aufgabe als Hinweis vermerkt.
 
 ## 5. Tests
 

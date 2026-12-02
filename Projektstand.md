@@ -70,7 +70,9 @@ Passwortprüfung per Challenge, bevor der Worker Daten sendet; optional harte Dr
 - Nutzungsstatistik (`lib/usage-stats.mjs`, Datei `usage-stats.json` im Laufzeitordner, Karte unter Einstellungen > Ollama): Tageszähler je
   Agent-Familie (Läufe, Aufrufe des Code Review Graph je Werkzeug, Suchmodus, Shell/Dateien/Web/MCP) und Ollama (Anfragen, Embedding-Läufe,
   Vektoren), ausgewertet für 1 Tag, 1 Woche, 1 Monat. Beim ersten Start werden die vorhandenen Agent-Logs einmalig übernommen (Tag = Laufbeginn).
-  Claude nutzte die Graph-Werkzeuge bisher nie (0 Aufrufe), Codex stark.
+  Claude nutzte die Graph-Werkzeuge bisher nie (0 Aufrufe), Codex stark: Grund war die verzögerte Werkzeugliste (`ENABLE_TOOL_SEARCH`), die
+  Graph-Werkzeuge erscheinen dort nur als Namen. `AGENT_PROTOCOL.md` Abschnitt 4 macht den Graphen deshalb zur Pflicht und nennt den
+  `ToolSearch`-Aufruf zum Laden; ein Lauf mit Werkzeugaufrufen, aber ohne Graph-Aufruf, wird der Aufgabe als Hinweis vermerkt.
 - Systempakete für bearbeitete Projekte (z. B. ffmpeg) kommen per Build-Argument `ARDAI_APT_PACKAGES` ins Image (siehe `CONTAINER.md`);
   projekteigene Pakete installiert der Befehl „Einrichtung des Arbeitsverzeichnisses“ (`setup.command`, nur lokal, nie über die Zentrale).
 
