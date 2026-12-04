@@ -98,3 +98,11 @@ test('feste Grenze je Größe: gilt ohne Historie, danach der gleitende Durchsch
   const small = estimateTokens([done(300_000), done(300_000), done(300_000)], use, 'L');
   assert.equal(budgetFor(small.estimate, 3).hardLimit, 900_000);
 });
+
+test('restarting with little usage never lowers the budget below the original limit', () => {
+  const budget = budgetFor(4_300_000, 8);
+  const rebased = rebaseBudget(budget, 5_000);
+  assert.equal(rebased.hardLimit, budget.hardLimit, 'hard limit stays at 200 % of the estimate');
+  assert.equal(rebased.graceLimit, budget.graceLimit);
+  assert.equal(budgetState(rebased, 3_300_000), 'ok');
+});

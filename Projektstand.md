@@ -86,6 +86,12 @@ Passwortprüfung per Challenge, bevor der Worker Daten sendet; optional harte Dr
   es läuft dann nur einer. Die Ableitung beim Import probiert alle verfügbaren Agenten der Reihe nach (z. B. abgelaufene Claude-Anmeldung);
   `retryEmptyDomains()` im Runner-Takt holt fehlende Bereiche nach (alle `source.emptyDomainRetryMinutes`, Standard 10).
 
+- Oberfläche und Runner sind getrennte Prozesse (Befehle über die Inbox-Datei). Die Antwort auf einen Klick wartet deshalb, bis der Runner den
+  Befehl übernommen und den Zustand gespeichert hat (`lib/inbox-wait.mjs`, höchstens 4 s bei Schaltern und Limits, sonst 2,5 s); die Seite lädt
+  danach mehrfach nach. Sonst zeigt sie sofort den alten Stand und Schalter springen zurück.
+- Token-Budget: Ein Neustart mit `--force` setzt die Grenze auf mindestens die bisherige harte Grenze (nie darunter); das Wochenlimit-Schieberegler
+  beendet keine laufende Aufgabe (nur neue Starts), der Abbruch kommt vom Token-Budget oder der Kontingentschwelle.
+
 - Nicht mit echten Systemen geprüft: Anmeldung über OIDC/Keycloak, Git-Import über HTTPS mit echtem Remote, Übernahme eines halb
   fertigen Tickets durch einen zweiten Worker im laufenden Orchestrator, Reverse-Proxy mit Long-Poll.
 - Scheitert Jira-Import oder Start eines gezogenen Tickets, bleibt die Reservierung bis zu 10 Minuten bestehen.

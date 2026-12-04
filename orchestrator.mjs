@@ -33,6 +33,7 @@ function ownQuestion(task, { blocking, hint, options, recommendation, ...text },
 import { createStats, instrumentFetch } from './lib/ollama-stats.mjs';
 import { readSettings, writeSettings, sanitizeSettings, effectiveOllama, createProbe, resolveTask, describeOllama, embeddingEnv } from './lib/ollama-service.mjs';
 import { buildSettingsHtml } from './lib/settings-ui.mjs';
+import { waitForCommand } from './lib/inbox-wait.mjs';
 import { createUsageStore, createToolParser, summarize as summarizeUsage } from './lib/usage-stats.mjs';
 import { buildAgentsHtml } from './lib/agents-ui.mjs';
 import { createAgentLogin } from './lib/agent-login.mjs';
@@ -2669,10 +2670,16 @@ Gegenstelle gesperrt: ${result.remoteReleased.join(', ')}` : ''}`;
       if (action === 'clean' && body.confirm !== body.task) throw new Error('Bestätigung fehlt.');
       if (isRunner || runnerAlive()) {
         if (action === 'work') normalizeSource(body); // Eingabe gleich prüfen, Fehler sofort zurückmelden
-        fs.appendFileSync(inboxFile, JSON.stringify({ cmd: action, args }) + '\n');
+        const commandId = crypto.randomUUID();
+        const startedAt = Date.now();
+        fs.appendFileSync(inboxFile, JSON.stringify({ cmd: action, args, id: commandId }) + '\n');
         if (isRunner) {
           wake();
           if (INSTANT_COMMANDS.has(action)) await processInbox({ only: INSTANT_COMMANDS }); // gleich wirksam, die Seite lädt danach den neuen Stand
+        } else {
+          // Die Oberfläche läuft in einem eigenen Prozess: die Antwort erst senden, wenn der Runner den Befehl übernommen und den Stand
+          // gespeichert hat. Sonst lädt die Seite sofort den alten Stand, Schalter springen zurück und man klickt mehrfach.
+          await waitForCommand({ inboxFile, stateFile, id: commandId, startedAt, maxMs: INSTANT_COMMANDS.has(action) ? 4000 : 2500 });
         }
         return action === 'stop' ? t('stop.requested', { tasks: body.task || '*' }) : t('ui.accepted', { action });
       }
