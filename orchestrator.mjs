@@ -61,7 +61,7 @@ import { openBrowser, cliLaunchers, agentNice, toLocalPath, looksLikeOrchestrato
 import { loadEnvironment, uiEnvironment } from './lib/environment.mjs';
 import { makeT } from './lib/i18n.mjs';
 import { planPhaseTests, phaseTestsEnabled, phaseTestsControl } from './lib/phasetests.mjs';
-import { RUNNABLE, depsDone as dependenciesDone, selectTask as selectPlannedTask, stallInfo, describeStall } from './lib/planning.mjs';
+import { RUNNABLE, hasNoDomain, depsDone as dependenciesDone, selectTask as selectPlannedTask, stallInfo, describeStall } from './lib/planning.mjs';
 import { runWorktreeSetup } from './lib/worktree-setup.mjs';
 import { hintsMarkdown, collectHints } from './lib/hints.mjs';
 import { formatLine, listLogs, tailActivity, parseLogName, agentKind } from './lib/activity.mjs';
@@ -2026,27 +2026,57 @@ const importMode = () => ['rest', 'agent'].includes(config.source?.importVia) ? 
 async function deriveDomains(items) {
   const missing = items.filter((it) => !it.domain?.length);
   if (!missing.length || config.source?.importDomainAgent === false) return;
-  const agent = Object.keys(config.agents).find((n) => isAvailable(n));
-  if (!agent) { log(`Arbeitsbereiche: kein Agent verfügbar, ${missing.length} Aufgabe(n) ohne eigenen Bereich (${missing.map((x) => x.id).join(', ')}).`); return; }
-  const out = path.join(runtimeDir, `domains-${Date.now()}.json`);
-  log(`Arbeitsbereiche für ${missing.length} Aufgabe(n) über ${agent} ableiten …`);
+  const agents = Object.keys(config.agents).filter((n) => isAvailable(n));
+  if (!agents.length) { log(`Arbeitsbereiche: kein Agent verfügbar, ${missing.length} Aufgabe(n) ohne eigenen Bereich (${missing.map((x) => x.id).join(', ')}).`); return; }
+  // Ist der erste Agent nicht nutzbar (z. B. abgelaufene Anmeldung), folgt der nächste, statt alle Aufgaben ohne Bereich zu lassen.
+  for (const agent of agents) {
+    const out = path.join(runtimeDir, `domains-${Date.now()}.json`);
+    log(`Arbeitsbereiche für ${missing.length} Aufgabe(n) über ${agent} ableiten …`);
+    try {
+      const run = new AgentRun({
+        pushSteps: config.pushSteps,
+        name: agent, agentCfg: agentCfgFor(agent), cwd: repoRoot, prompt: domainPrompt(missing, out, config),
+        logFile: path.join(runtimeDir, 'logs', `domains-${agent}-${Date.now()}.jsonl`), maxRunMinutes: 15,
+        extraArgs: config.agents[agent].bySize?.S?.args || config.agents[agent].bySize?.M?.args || [],
+      });
+      const outcome = await run.start();
+      if (outcome.outage) block(agent, outcome.resetsAt || Date.now() + config.fallbackBackoffMinutes * 60_000, 'Outage bei der Bereichsableitung');
+      if (!fs.existsSync(out)) throw new Error(outcome.error || 'keine Datei erzeugt');
+      const derived = sanitizeDerivedDomains(readJson(out), missing.map((x) => x.id), repoRoot);
+      for (const it of missing) if (derived[it.id]) it.domain = derived[it.id];
+      const still = missing.filter((it) => !it.domain?.length).map((x) => x.id);
+      log(`Arbeitsbereiche: ${missing.length - still.length} von ${missing.length} abgeleitet${still.length ? `, ohne Bereich: ${still.join(', ')}` : ''}.`);
+      return;
+    } catch (err) {
+      log(`Arbeitsbereiche über ${agent} nicht abgeleitet (${String(err.message).slice(0, 160)})${agent === agents.at(-1) ? '; die Aufgaben bleiben ohne eigenen Bereich.' : '; nächster Agent.'}`);
+    } finally { fs.rmSync(out, { force: true }); }
+  }
+}
+
+// Aufgaben ohne Arbeitsbereich (Bereich leer, bei Import als [''] abgelegt) sperren alle anderen Aufgaben: es läuft nur ein Agent.
+// Schlug die Ableitung beim Import fehl (Agent nicht verfügbar, Anmeldung abgelaufen), holt der Runner sie hier nach, höchstens alle
+// emptyDomainRetryMinutes (Standard 10) und nie parallel.
+let domainRetryAt = 0, domainRetryBusy = false;
+async function retryEmptyDomains() {
+  if (domainRetryBusy || Date.now() < domainRetryAt || config.source?.importDomainAgent === false) return;
+  const todo = state.tasks.filter((t) => ['ready', 'blocked', 'interrupted'].includes(t.status) && !t.archivedAt && t.type !== 'phase-test' && hasNoDomain(t));
+  if (!todo.length) return;
+  domainRetryBusy = true;
+  domainRetryAt = Date.now() + (Number(config.source?.emptyDomainRetryMinutes) || 10) * 60_000;
   try {
-    const run = new AgentRun({
-      pushSteps: config.pushSteps,
-      name: agent, agentCfg: agentCfgFor(agent), cwd: repoRoot, prompt: domainPrompt(missing, out, config),
-      logFile: path.join(runtimeDir, 'logs', `domains-${agent}-${Date.now()}.jsonl`), maxRunMinutes: 15,
-      extraArgs: config.agents[agent].bySize?.S?.args || config.agents[agent].bySize?.M?.args || [],
-    });
-    const outcome = await run.start();
-    if (outcome.outage) block(agent, outcome.resetsAt || Date.now() + config.fallbackBackoffMinutes * 60_000, 'Outage bei der Bereichsableitung');
-    if (!fs.existsSync(out)) throw new Error(outcome.error || 'keine Datei erzeugt');
-    const derived = sanitizeDerivedDomains(readJson(out), missing.map((x) => x.id), repoRoot);
-    for (const it of missing) if (derived[it.id]) it.domain = derived[it.id];
-    const still = missing.filter((it) => !it.domain?.length).map((x) => x.id);
-    log(`Arbeitsbereiche: ${missing.length - still.length} von ${missing.length} abgeleitet${still.length ? `, ohne Bereich: ${still.join(', ')}` : ''}.`);
-  } catch (err) {
-    log(`Arbeitsbereiche konnten nicht abgeleitet werden (${err.message}); die Aufgaben bleiben ohne eigenen Bereich.`);
-  } finally { fs.rmSync(out, { force: true }); }
+    const items = todo.map((t) => ({ id: t.id, title: t.title, description: t.description, acceptanceCriteria: t.acceptanceCriteria, domain: [] }));
+    await deriveDomains(items);
+    let set = 0;
+    for (const it of items) {
+      const task = taskById(it.id);
+      if (!task || !it.domain.length || !hasNoDomain(task)) continue;
+      task.domain = applyDomainRules(it.domain, config.importDomainRules, repoRoot);
+      addNote(task, `Arbeitsbereich abgeleitet: ${task.domain.join(', ')}`);
+      set += 1;
+    }
+    if (set) { save(); wake(); }
+  } catch (err) { log(`Arbeitsbereiche nachholen fehlgeschlagen: ${err.message}`); }
+  finally { domainRetryBusy = false; }
 }
 
 async function tryRestImport({ keys, jql }) {
@@ -2302,6 +2332,7 @@ async function cmdRun(args, { source = null } = {}) {
       enforceFreshSessions();
       enforceQuota();
       resumeEmbeddings();
+      retryEmptyDomains();
       // Geplante Übergabe: nichts Neues mehr starten, übertragen sobald kein Agent mehr läuft.
       if (state.transfer) {
         if (transferDue(state, { running: activeRuns.size })) await performTransfer();

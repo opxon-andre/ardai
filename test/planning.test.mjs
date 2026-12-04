@@ -138,3 +138,20 @@ test('stallInfo: Stillstand durch offene Fragen, auch wenn abhängige Aufgaben n
   assert.equal(stallInfo([...tasks, { id: 'D', status: 'running' }], questions), null);
   assert.equal(stallInfo([{ id: 'X', status: 'done' }], []), null);
 });
+
+test('a task without work area (empty entry) is detected and blocks every other task from running in parallel', async () => {
+  const { hasNoDomain, selectTask } = await import('../lib/planning.mjs');
+  assert.equal(hasNoDomain({ domain: [''] }), true);
+  assert.equal(hasNoDomain({ domain: [] }), true);
+  assert.equal(hasNoDomain({}), true);
+  assert.equal(hasNoDomain({ domain: ['/', '*'] }), true);
+  assert.equal(hasNoDomain({ domain: ['src/'] }), false);
+  const agents = { a: {}, b: {} };
+  const tasks = [
+    { id: 'T1', status: 'running', domain: [''], resources: [] },
+    { id: 'T2', status: 'ready', domain: ['src/x/'], resources: [] },
+  ];
+  assert.equal(selectTask('b', tasks, agents), null, 'running task without area holds back everything');
+  tasks[0].domain = ['src/y/'];
+  assert.equal(selectTask('b', tasks, agents)?.id, 'T2', 'with real areas both agents work in parallel');
+});
