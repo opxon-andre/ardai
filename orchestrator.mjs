@@ -2024,11 +2024,15 @@ const importMode = () => ['rest', 'agent'].includes(config.source?.importVia) ? 
 // Der REST-Import kennt nur Pfade, die in der Beschreibung stehen. Für Tickets ohne Bereich bestimmt ein einziger kurzer
 // Agentenlauf (alle Tickets zusammen) die Repo-Pfade, damit jede Aufgabe einen eigenen Arbeitsbereich hat und sich Agenten
 // nicht in die Quere kommen. Ohne Agent oder bei Fehlern bleibt der Bereich leer (die Aufgabe serialisiert dann mit allen).
+let noAgentLoggedAt = 0;
 async function deriveDomains(items) {
   const missing = items.filter((it) => !it.domain?.length);
   if (!missing.length || config.source?.importDomainAgent === false) return;
   const agents = Object.keys(config.agents).filter((n) => isAvailable(n));
-  if (!agents.length) { log(`Arbeitsbereiche: kein Agent verfügbar, ${missing.length} Aufgabe(n) ohne eigenen Bereich (${missing.map((x) => x.id).join(', ')}).`); return; }
+  if (!agents.length) {
+    if (Date.now() - noAgentLoggedAt > 10 * 60_000) { noAgentLoggedAt = Date.now(); log(`Arbeitsbereiche: kein Agent verfügbar, ${missing.length} Aufgabe(n) ohne eigenen Bereich (${missing.map((x) => x.id).join(', ')}).`); }
+    return false;
+  }
   // Ist der erste Agent nicht nutzbar (z. B. abgelaufene Anmeldung), folgt der nächste, statt alle Aufgaben ohne Bereich zu lassen.
   for (const agent of agents) {
     const out = path.join(runtimeDir, `domains-${Date.now()}.json`);
@@ -2037,7 +2041,7 @@ async function deriveDomains(items) {
       const run = new AgentRun({
         pushSteps: config.pushSteps,
         name: agent, agentCfg: agentCfgFor(agent), cwd: repoRoot, prompt: domainPrompt(missing, out, config),
-        logFile: path.join(runtimeDir, 'logs', `domains-${agent}-${Date.now()}.jsonl`), maxRunMinutes: 15,
+        logFile: path.join(runtimeDir, 'logs', `domains-${agent}-${Date.now()}.jsonl`), maxRunMinutes: 5,
         extraArgs: config.agents[agent].bySize?.S?.args || config.agents[agent].bySize?.M?.args || [],
       });
       const outcome = await run.start();
@@ -2060,13 +2064,15 @@ async function deriveDomains(items) {
 let domainRetryAt = 0, domainRetryBusy = false;
 async function retryEmptyDomains() {
   if (domainRetryBusy || Date.now() < domainRetryAt || config.source?.importDomainAgent === false) return;
-  const todo = state.tasks.filter((t) => ['ready', 'blocked', 'interrupted'].includes(t.status) && !t.archivedAt && t.type !== 'phase-test' && hasNoDomain(t));
+  // Auch laufende Aufgaben: ihr leerer Bereich sperrt sonst alle anderen Agenten für die ganze Laufzeit.
+  const todo = state.tasks.filter((t) => ['ready', 'blocked', 'interrupted', 'running'].includes(t.status) && !t.archivedAt && t.type !== 'phase-test' && hasNoDomain(t));
   if (!todo.length) return;
-  domainRetryBusy = true;
-  domainRetryAt = Date.now() + (Number(config.source?.emptyDomainRetryMinutes) || 10) * 60_000;
+  domainRetryBusy = true; // solange läuft kein neuer Start (Auswahl unten), sonst belegt eine Aufgabe ohne Bereich alle Agenten
+  domainRetryAt = Date.now() + 30_000;
   try {
     const items = todo.map((t) => ({ id: t.id, title: t.title, description: t.description, acceptanceCriteria: t.acceptanceCriteria, domain: [] }));
-    await deriveDomains(items);
+    // false: kein Agent verfügbar, in 30 s erneut prüfen; sonst (Erfolg oder Fehlschlag) erst nach emptyDomainRetryMinutes wieder
+    if ((await deriveDomains(items)) !== false) domainRetryAt = Date.now() + (Number(config.source?.emptyDomainRetryMinutes) || 10) * 60_000;
     let set = 0;
     for (const it of items) {
       const task = taskById(it.id);
@@ -2341,6 +2347,7 @@ async function cmdRun(args, { source = null } = {}) {
         // Pausiert (Zentrale oder lokal): Laufendes wird beendet, nichts Neues gestartet.
       } else {
         for (const agent of Object.keys(config.agents)) {
+          if (domainRetryBusy) break; // Bereiche werden gerade abgeleitet: erst danach starten, damit keine Aufgabe ohne Bereich alle sperrt
           if (activeRuns.has(agent) || !isAvailable(agent)) continue;
           const task = selectTask(agent);
           if (task) await startTask(agent, task);
