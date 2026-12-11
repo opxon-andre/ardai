@@ -6,7 +6,7 @@ und braucht weder Agent-Logins noch Jira noch Git.
 1. `compose.yaml` und `.env.example` (als `.env`) in ein Verzeichnis auf dem Server kopieren und die Werte anpassen.
 2. `mkdir -p data secrets`, in `secrets/oidc_client` das Client-Geheimnis des Keycloak-Clients `ardai` ablegen (nur der Wert).
    `data` muss dem Benutzer `ARDAI_UID` gehören.
-3. Im Keycloak (Realm `opxon-intern`, Client `ardai`) die Rückkehradresse `<ARDAI_PUBLIC_URL>/oidc/callback` eintragen und eine
+3. Im Keycloak (Realm `your_realm`, Client `ardai`) die Rückkehradresse `<ARDAI_PUBLIC_URL>/oidc/callback` eintragen und eine
    Gruppe `ardai-cloud` anlegen (Mitglieder dürfen die Zentrale bedienen; der Claim `groups` muss im Token stehen).
 4. `docker compose up -d`. Davor einen Reverse-Proxy mit TLS auf `127.0.0.1:4711`.
 5. Worker verbinden: In der Zentrale unter „Worker“ → „Worker verbinden“ einen Kopplungscode erzeugen (10 Minuten, einmalig).
